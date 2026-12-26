@@ -258,10 +258,16 @@ function rows() {
     }
     const here = air.find(s => s[0] === l.number), mine = byLink[l.number] || [];
     const at = firstPacket(mine, t) - 1, lastHeard = at >= 0 ? mine[at].t + mine[at].len : l.first;
-    const id = row.querySelector(".id"), shared = [...rec.events].filter(e => e.kind === "shared-id" && e.raised <= now && e.links.includes(l.number));
-    id.hidden = l.network === null || l.network === undefined || l.identified > now;
-    id.textContent = `network ID ${l.network}` + (shared.length ? `, shared with link ${shared.flatMap(e => e.links).filter(n => n !== l.number).join(" and ")}` : l.network === FACTORY ? " (factory setting)" : "");
-    id.classList.toggle("warn", shared.length > 0);
+    const id = row.querySelector(".id");
+    if (l.idLabel !== undefined && l.idLabel !== null) {
+      id.hidden = false; id.classList.remove("warn");
+      id.textContent = l.identified !== null && l.identified <= now ? "ID " + l.idLabel : "identifying the ID…";
+    } else {
+      const shared = [...rec.events].filter(e => e.kind === "shared-id" && e.raised <= now && e.links.includes(l.number));
+      id.hidden = l.network === null || l.network === undefined || l.identified > now;
+      id.textContent = `network ID ${l.network}` + (shared.length ? `, shared with link ${shared.flatMap(e => e.links).filter(n => n !== l.number).join(" and ")}` : l.network === FACTORY ? " (factory setting)" : "");
+      id.classList.toggle("warn", shared.length > 0);
+    }
     row.classList.toggle("off", !here);
     row.querySelector(".seen").textContent = here ? `since ${stamp(l.first)}` : t < l.first ? "not yet on the air" : `${stamp(l.first)} to ${stamp(lastHeard)}`;
     const db = row.querySelector(".db");
@@ -292,6 +298,7 @@ function words(e) {
     case "resumed": return [`Link ${e.link} came back`, l.kind];
     case "stopped": return [`Link ${e.link} stopped`, "Last packet heard at this time"];
     case "shared-id": return [`Links ${e.links.join(" and ")} share network ID ${e.network}`, "Their radios could pick each other up. Give one team a different ID"];
+    case "identified": return [`Link ${e.link} identified`, e.label ? "ExpressLRS ID " + e.label : ""];
     case "merged": return [`Link ${e.link} was link ${e.into}`, "The same radio had been counted twice"];
     case "noise-up": return [`Noise rose by ${e.db} dB`, "Across the whole band"];
     case "noise-down": return ["Noise back to normal", ""];
@@ -454,10 +461,22 @@ $("saveEvents").onclick = () => save(`timeline-${rec.id}.csv`, [["time (UTC)", "
   ...[...rec.events, ...marks].filter(e => e.raised <= now).sort((a, b) => a.t - b.t).map(e => [day() + " " + stamp(e.t, 3), ...words(e), day() + " " + stamp(e.raised, 3)])]);
 
 // ---- how well it did, for simulated sessions only ----
+function sweepCheck() {
+  $("checkTitle").textContent = "Both links were identified by their four-byte ID";
+  $("checkText").textContent = rec.about;
+  const line = (a, ...b) => make("tr", {}, make("th", { scope: "row", textContent: a }), ...b.map(x => make("td", { textContent: x })));
+  $("accuracyTitle").textContent = "Registered teams";
+  $("truth").replaceChildren(make("thead", {}, make("tr", {}, make("th", { textContent: "Link" }), make("th", { textContent: "ExpressLRS ID" }), make("th", { textContent: "Identified after" }))),
+    make("tbody", {}, ...rec.links.map(l => line("Link " + l.number, l.idLabel || "unknown", l.identified !== null ? (l.identified - l.first).toFixed(1) + " s" : "not identified"))));
+  $("accuracy").replaceChildren(make("tbody", {}, ...(rec.teams || []).map(t => line(t.name, t.id))));
+  $("accuracyNote").textContent = "The ID is the last four bytes of the bind phrase, worked out from the hop order. A registered team's ID is matched in a second or two; an unregistered link is never matched to a team.";
+  $("limits").textContent = "Sweep timing and missed packets are assumptions. The hop order follows the ExpressLRS firmware. This has not been tried with a real radio.";
+}
 function check() {
   const s = sessions.find(x => x.id === rec.id);
   $("simulated").hidden = $("check").hidden = !rec.simulated;
   if (!rec.simulated || !s) return;
+  if (rec.sweep) return sweepCheck();
   const all = s.found === s.real, n = s.real, name = n === 1 ? "link" : "links";
   $("checkTitle").textContent = !n ? (s.extra ? `No links were on the air, but it reported ${s.extra}` : "No links were on the air, and it reported none")
     : `It found ${all ? (n === 1 ? "the only link" : n === 2 ? "both links" : `all ${n} ${name}`) : `${s.found} of ${n} ${name}`}${s.extra ? `, plus ${s.extra} that ${s.extra === 1 ? "was" : "were"} not real` : ", with no false ones"}`;

@@ -138,6 +138,8 @@ def main(folder, wanted):
     jobs = [(folder, i) for i, s in enumerate(SCENARIOS) if not wanted or s["id"] in wanted]
     with Pool(min(4, os.cpu_count() or 1)) as pool:
         results = pool.map(run, jobs, chunksize=1)
+    from owrx.monitor import sweep_session
+    results.append(sweep_session.build(folder))     # the 2.4 GHz ExpressLRS identification session
     with open(os.path.join(folder, "index.json"), "w") as f:
         json.dump(results, f, indent=1)
 
