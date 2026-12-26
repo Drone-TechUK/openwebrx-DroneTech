@@ -375,7 +375,7 @@ class LinkTracker:
         self.low, self.high = low, high
         # working out an ID says something about who is transmitting: get consent
         self.network_ids = network_ids
-        self.checked, self.warned = 0.0, set()
+        self.checked, self.warned, self.seen = 0.0, set(), set()
         self.links, self.pool, self.events = [], [], []
         self.number = 0
         self.raised = False
@@ -436,6 +436,8 @@ class LinkTracker:
             if again is not None:
                 # keep the old number, name and first-heard time
                 link.number, link.first, link.count = again.number, again.first, again.count
+                if isinstance(link, HopLink):
+                    link.network, link.identified = again.network, again.identified
                 self.links.remove(again)
                 kind = "resumed"
             else:
@@ -459,7 +461,8 @@ class LinkTracker:
     def _identify(self, now):
         hops = [x for x in self.links if x.active and isinstance(x, HopLink)]
         for link in hops:
-            link.identify(now, {x.network for x in hops if x is not link and x.network is not None})
+            link.identify(now, self.seen - {link.network})
+        self.seen.update(x.network for x in hops if x.network is not None)
         for i, a in enumerate(hops):
             for b in hops[i + 1:]:
                 if a.network is None or a.network != b.network or (a.number, b.number) in self.warned:

@@ -96,7 +96,7 @@ class MonitorTest(TestCase):
     def test_link_that_returns_keeps_its_number(self):
         monitor = listen(433920000, [SikLink(61, LOW, 0, 5, duty=10), SikLink(61, LOW, 10, duty=10)], 14)
         self.assertEqual(kinds(monitor), ["present", "stopped", "resumed"])
-        self.assertEqual(len(monitor.tracker.links), 1)
+        self.assertEqual([x.network for x in monitor.tracker.links], [61])
 
     def test_control_link_is_told_from_telemetry(self):
         monitor = listen(866500000, [SikLink(25, HIGH), ElrsLink(3, 100)], 5)

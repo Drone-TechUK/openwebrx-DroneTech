@@ -300,7 +300,7 @@ function words(e) {
   }
 }
 function timeline() {
-  const seen = [...rec.events, ...marks].filter(e => e.raised <= now).sort((a, b) => b.t - a.t);
+  const seen = [...rec.events, ...marks].filter(e => e.raised <= now).sort((a, b) => b.t - a.t || b.raised - a.raised);
   if (seen.length === listed) return;
   listed = seen.length;
   $("events").replaceChildren(...seen.map(e => {
@@ -474,7 +474,7 @@ function check() {
     const sum = k => accuracy.reduce((x, a) => x + (a[k] || 0), 0), right = sum("idsRight"), wrong = sum("idsWrong"), all = sum("links_");
     return all ? ` Of ${all} telemetry links found, the network ID was right for ${right}, wrong for ${wrong} and not worked out for ${all - right - wrong}.` : "";
   })();
-  $("limits").textContent = "Radio timings and hop orders follow the published SiK and ExpressLRS firmware. Signal strengths, fading and message sizes are assumptions. This has not been tried with a real radio or on a Raspberry Pi.";
+  $("limits").textContent = "Radio timings and hop orders follow the published SiK and ExpressLRS firmware. Signal strengths, fading and message sizes are assumptions. A network ID is worked out from the hop order, not read from the packets, and needs the usual 10-channel settings. Two pairs on one ID that happen to run in step show as a single link, with no warning. This has not been tried with a real radio or on a Raspberry Pi.";
 }
 
 // ---- running ----

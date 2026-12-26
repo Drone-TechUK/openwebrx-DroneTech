@@ -11,7 +11,7 @@ import sys
 PAGE = os.path.join(os.path.dirname(__file__), "..", "..", "htdocs", "monitor")
 
 HEAD = """<title>RF link monitor</title>
-<meta name="claude:search" content="A simulated radio link monitor for telemetry and control links. It lists each link on the air, raises an alert when a new one starts, and shows a waterfall that zooms from the whole session to a single packet. Pick one of six simulated sessions, pause, zoom, look back, add marks and save CSV files. Also called a spectrum monitor or waterfall viewer.">
+<meta name="claude:search" content="A simulated radio link monitor for telemetry and control links. It lists each link on the air, raises an alert when a new one starts, and shows a waterfall that zooms from the whole session to a single packet. It also works out the network ID of SiK radios and warns when two share one. Pick one of seven simulated sessions, pause, zoom, look back, add marks and save CSV files.">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&display=swap">"""
 
 
