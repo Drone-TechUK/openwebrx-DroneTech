@@ -40,6 +40,60 @@ def fhss_block(seed, count):
     return block
 
 
+def sequence_count(count):
+    return (SEQUENCE_LEN // count) * count
+
+
+def fhss_sequence(seed, count):
+    """The whole repeating hop sequence (several blocks) for a seed."""
+    seqc = sequence_count(count)
+    sync = count // 2
+    seq = [0] * seqc
+    for i in range(seqc):
+        idx = i % count
+        seq[i] = sync if idx == 0 else (0 if idx == sync else idx)
+    state = seed & 0xFFFFFFFF
+    for i in range(seqc):
+        if i % count:
+            state = (A * state + C) % M
+            offset = (i // count) * count
+            j = offset + (state >> 16) % (count - 1) + 1
+            seq[i], seq[j] = seq[j], seq[i]
+    return seq
+
+
+def match_offset(observations, count, candidates, version=0, need=8, margin=3):
+    """The registered ID that best fits a run of (hop number, channel) pairs.
+
+    Hop numbers are relative, so each ID's sequence is tried at every phase
+    offset and the agreements are counted. Some pairs are wrong (a missed hop,
+    a stray reading), so this votes rather than demanding a perfect fit. Returns
+    (id, agreements, offset) when one ID clearly wins, else None.
+
+    `need` is the fewest agreements to believe; `margin` is how many times the
+    next best it must beat, which keeps a wrong ID or a coincidence from winning.
+    """
+    if len(observations) < need:
+        return None
+    seqc = sequence_count(count)
+    scored = []
+    for uid in candidates:
+        seq = fhss_sequence(uid_seed(uid, version), count)
+        best = 0
+        for off in range(seqc):
+            agree = sum(seq[(off + hop) % seqc] == ch for hop, ch in observations)
+            if agree > best:
+                best, best_off = agree, off
+        scored.append((best, uid, best_off))
+    scored.sort(reverse=True)
+    top = scored[0]
+    rival = scored[1][0] if len(scored) > 1 else 0
+    chance = len(observations) / count
+    if top[0] >= need and top[0] >= margin * max(rival, chance * 3):
+        return top[1], top[0], top[2]
+    return None
+
+
 def uid_seed(uid4, version=0):
     """The hop seed for a four-byte ID (UID bytes 2 to 5)."""
     a, b, c, d = uid4
