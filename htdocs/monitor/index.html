@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>RF link monitor</title>
+<meta name="viewport" content="width=device-width">
+<link rel="stylesheet" href="monitor.css">
+</head>
+<body>
+<header>
+  <h1>RF link monitor</h1>
+  <label class="pick">Session <select id="session"></select></label>
+  <p id="band"></p>
+  <button id="sound" aria-pressed="false">Sound off</button>
+</header>
+<p id="simulated" hidden>Simulated signals. No radio is connected.</p>
+
+<div id="alert" role="alert" hidden>
+  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a6 6 0 0 0-6 6c0 5-2 6-2 8h16c0-2-2-3-2-8a6 6 0 0 0-6-6zM9.5 19a2.5 2.5 0 0 0 5 0z"/></svg>
+  <p><b id="alertTitle"></b> <span id="alertText"></span></p>
+  <button id="alertShow">Show me</button>
+  <button id="alertClose">Got it</button>
+</div>
+
+<main>
+  <section id="screen" aria-label="Waterfall">
+    <div class="readout">
+      <p class="count"><b id="count">0</b> <span id="countText">links on the air</span></p>
+      <p class="clock"><b id="clock">--:--:--</b> <span>UTC</span></p>
+      <p class="noise"><b id="noise">0 dB</b> <span>noise rise</span></p>
+    </div>
+    <div class="plot">
+      <canvas id="fall" tabindex="0" aria-label="Waterfall: time runs left to right, frequency bottom to top"></canvas>
+      <canvas id="spectrum" aria-label="Signal strength by frequency"></canvas>
+      <div id="tip" hidden></div>
+    </div>
+    <div class="axis"><canvas id="axis" aria-hidden="true"></canvas><p id="key"><i class="now"></i>now <i class="mean"></i>avg <i class="peak"></i>peak</p></div>
+    <div class="tools">
+      <button id="play" class="solid">Pause</button>
+      <label>Speed <select id="speed"><option value="1">1×</option><option value="4">4×</option><option value="12">12×</option></select></label>
+      <span class="group"><button id="out" aria-label="Zoom out">−</button><output id="span">20 s</output><button id="in" aria-label="Zoom in">+</button></span>
+      <button id="whole">Whole session</button>
+      <button id="live" disabled>Back to live</button>
+      <button id="colour" aria-pressed="true">Colour by link</button>
+      <button id="mark">Add mark</button>
+    </div>
+    <canvas id="overview" aria-label="Whole session. Drag to move the view"></canvas>
+    <div id="links" aria-label="Links"></div>
+    <p id="none">No links heard yet.</p>
+  </section>
+  <section id="side" aria-label="Timeline">
+    <h2>Timeline</h2>
+    <ol id="events"></ol>
+    <div class="save"><button id="saveLinks">Save links</button><button id="saveEvents">Save timeline</button></div>
+    <p id="saved" role="status"></p>
+  </section>
+</main>
+
+<section id="check" hidden>
+  <h2 id="checkTitle"></h2>
+  <p id="checkText"></p>
+  <div class="cols">
+    <div><h3>This session</h3><table id="truth"></table></div>
+    <div><h3 id="accuracyTitle">Counting identical radios</h3><table id="accuracy"></table><p id="accuracyNote"></p></div>
+  </div>
+  <p id="limits"></p>
+</section>
+<script src="monitor.js"></script>
+</body>
+</html>

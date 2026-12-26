@@ -46,7 +46,10 @@ def main(path, trials):
     jobs = [(b, c, 50000 + 1000 * c + i) for b in list(BANDS) + ["ExpressLRS 868"] for c in COUNTS
             for i in range(trials) if b != "ExpressLRS 868" or c <= 4]
     with Pool() as pool:
-        rows = pool.map(trial, jobs, chunksize=1)
+        rows = []
+        for row in pool.imap_unordered(trial, jobs):
+            rows.append(row)
+            print(len(rows), *row, flush=True)
     out = []
     for b in list(BANDS) + ["ExpressLRS 868"]:
         for c in COUNTS:

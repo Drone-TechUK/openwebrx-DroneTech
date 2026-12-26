@@ -70,7 +70,7 @@ def run(job):
     began = time.time()
     scene = Scene(s["centre"], s["sources"](), SECONDS, RATE, seed=100 + index)
     path = os.path.join(folder, s["id"])
-    history = History(path, 512 / RATE)
+    history = History(path, 512 / RATE, tile=16384)
     monitor = Monitor(s["centre"], RATE, history)
     for raw in scene.blocks():
         monitor.feed(raw)

@@ -3,7 +3,9 @@ import tempfile
 from unittest import TestCase
 
 from owrx.monitor.history import History, write_png
+from owrx.monitor.links import LinkTracker
 from owrx.monitor.monitor import Monitor
+from owrx.monitor.packets import Packet
 from owrx.monitor.simulator import ElrsLink, KeyFob, NoiseBurst, Scene, SikLink, sik_channels, sik_timing
 
 LOW, HIGH = (433050000, 434790000), (865000000, 868000000)
@@ -63,6 +65,13 @@ class MonitorTest(TestCase):
     def test_control_link_is_told_from_telemetry(self):
         monitor = listen(866500000, [SikLink(25, HIGH), ElrsLink(3, 100)], 5)
         self.assertEqual(sorted(x.kind for x in monitor.tracker.links), ["ExpressLRS 868", "SiK telemetry"])
+
+    def test_packets_that_start_together_do_not_stop_the_monitor(self):
+        tracker = LinkTracker(865.4e6, 867.6e6)
+        packets = [Packet(i * 0.01, i * 0.01 + 0.00877, f, 500e3, 20.0, True)
+                   for i in range(20) for f in (865.9e6, 866.95e6)]
+        tracker.feed(packets, 0.25)
+        self.assertGreaterEqual(len(tracker.links), 1)
 
     def test_raised_noise_is_reported(self):
         monitor = listen(433920000, [NoiseBurst(3, 7, 15)], 10)

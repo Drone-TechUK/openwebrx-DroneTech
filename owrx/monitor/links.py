@@ -314,7 +314,7 @@ class ElrsLink(Link):
             if len(group) < 8:
                 continue
             interval = 1.0 / rate
-            ordered = sorted((p.start % interval, p) for p in group)
+            ordered = sorted(((p.start % interval, p) for p in group), key=lambda x: x[0])
             twice = ordered + [(x + interval, p) for x, p in ordered]
             best = []
             for x, _ in ordered:

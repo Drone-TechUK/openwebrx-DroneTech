@@ -15,7 +15,6 @@ from owrx.monitor.packets import BINS
 
 # name, spectrum rows in one step, faintest level worth keeping (dB)
 LEVELS = (("fine", 5, 4.0), ("middle", 45, 1.0), ("coarse", 450, 1.0))
-TILE = 4096
 COUNTS_PER_DB = 2
 
 
@@ -37,8 +36,9 @@ def write_png(path, pixels):
 
 
 class History:
-    def __init__(self, folder, step):
-        self.folder, self.step = folder, step
+    def __init__(self, folder, step, tile=4096):
+        """`tile` is the number of rows in each file: small to follow live, large to keep."""
+        self.folder, self.step, self.tile = folder, step, tile
         self.rest = np.zeros((0, BINS), np.float32)
         self.rows = {name: [] for name, _, _ in LEVELS}
         self.files = {name: [] for name, _, _ in LEVELS}
@@ -58,20 +58,20 @@ class History:
         for (name, _, least), block in zip(LEVELS, (fine, middle, coarse)):
             db = 10 * np.log10(np.maximum(block, 1e-3))
             self.rows[name].append(np.where(db < least, 0, np.clip(np.round(db * COUNTS_PER_DB), 0, 255)).astype(np.uint8))
-            if sum(len(x) for x in self.rows[name]) >= TILE:
+            if sum(len(x) for x in self.rows[name]) >= self.tile:
                 self._write(name)
 
     def _write(self, name, everything=False):
         rows = np.concatenate(self.rows[name]) if self.rows[name] else np.zeros((0, BINS), np.uint8)
-        while len(rows) >= TILE or (everything and len(rows)):
+        while len(rows) >= self.tile or (everything and len(rows)):
             path = "%s-%03d.png" % (name, len(self.files[name]))
-            write_png(os.path.join(self.folder, path), rows[:TILE])
+            write_png(os.path.join(self.folder, path), rows[:self.tile])
             self.files[name].append(path)
-            rows = rows[TILE:]
+            rows = rows[self.tile:]
         self.rows[name] = [rows] if len(rows) else []
 
     def close(self):
         for name, _, _ in LEVELS:
             self._write(name, everything=True)
-        return [{"name": name, "step": rows * self.step, "tile": TILE, "files": self.files[name]}
+        return [{"name": name, "step": rows * self.step, "tile": self.tile, "files": self.files[name]}
                 for name, rows, _ in LEVELS]
