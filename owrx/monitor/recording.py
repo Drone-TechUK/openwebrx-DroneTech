@@ -14,6 +14,7 @@ def describe(link):
         "first": round(float(link.first), 4), "found": round(float(link.found_at), 3), "last": round(float(link.last), 4),
         "active": link.active, "packets": link.count, "low": int(round(low)), "high": int(round(high)),
         "network": getattr(link, "network", None), "identified": getattr(link, "identified", None),
+        "idLabel": link.label() if hasattr(link, "label") and getattr(link, "label", None) and link.label() else None,
     }
 
 

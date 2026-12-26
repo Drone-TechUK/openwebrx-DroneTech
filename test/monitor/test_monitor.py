@@ -99,7 +99,7 @@ class MonitorTest(TestCase):
         self.assertEqual([x.network for x in monitor.tracker.links], [61])
 
     def test_control_link_is_told_from_telemetry(self):
-        monitor = listen(866500000, [SikLink(25, HIGH), ElrsLink(3, 100)], 5)
+        monitor = listen(866500000, [SikLink(25, HIGH), ElrsLink((0x12,0x34,0x56,0x78), 100)], 5)
         self.assertEqual(sorted(x.kind for x in monitor.tracker.links), ["ExpressLRS 868", "SiK telemetry"])
 
     def test_packets_that_start_together_do_not_stop_the_monitor(self):
@@ -108,6 +108,23 @@ class MonitorTest(TestCase):
                    for i in range(20) for f in (865.9e6, 866.95e6)]
         tracker.feed(packets, 0.25)
         self.assertGreaterEqual(len(tracker.links), 1)
+
+    def test_an_elrs_link_is_identified_against_registered_teams(self):
+        teams = [("Aquila", (0x12, 0x34, 0x56, 0x78)), ("Kestrel", (0x5C, 0xB2, 0x19, 0x40))]
+        monitor = Monitor(866425000, rate=6500000, teams=teams)
+        for raw in Scene(866425000, [ElrsLink((0x12, 0x34, 0x56, 0x78), 100, 0, stop=8)], 8, rate=6500000).blocks():
+            monitor.feed(raw)
+        link = monitor.tracker.links[0]
+        self.assertEqual(link.uid4, (0x12, 0x34, 0x56, 0x78))
+        self.assertEqual(link.team, "Aquila")
+        self.assertIn("identified", kinds(monitor))
+
+    def test_an_unregistered_elrs_link_is_not_identified(self):
+        teams = [("Aquila", (0x12, 0x34, 0x56, 0x78))]
+        monitor = Monitor(866425000, rate=6500000, teams=teams)
+        for raw in Scene(866425000, [ElrsLink((0xAA, 0xBB, 0xCC, 0xDD), 100, 0, stop=8)], 8, rate=6500000).blocks():
+            monitor.feed(raw)
+        self.assertIsNone(monitor.tracker.links[0].uid4)
 
     def test_raised_noise_is_reported(self):
         monitor = listen(433920000, [NoiseBurst(3, 7, 15)], 10)

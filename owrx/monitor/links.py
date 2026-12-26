@@ -7,12 +7,15 @@ frequency, how wide it was and how long it lasted.
 import statistics
 from collections import Counter, defaultdict
 
-from owrx.monitor import sik
+from owrx.monitor import elrs, sik
 
 SIK_CHANNELS = sik.CHANNELS
 # time from one hop to the next, for the air rates people use, the usual one first
 SIK_STEPS = [sum(sik.timing(rate)[:2]) for rate in (64, 128, 192, 250, 96, 48, 32)]
 
+# ExpressLRS EU868: first channel frequency, spacing, channel count (lib/FHSS/FHSS.cpp)
+ELRS_868_BAND = (863275000, 525000, 13)
+ELRS_HOP = {200: 4, 100: 4, 50: 4, 25: 2}
 # packets a second, seconds on air, packets per hop
 ELRS_RATES = ((200, 0.00438, 4), (100, 0.00877, 4), (100, 0.00669, 4), (50, 0.01856, 4), (25, 0.02995, 2))
 
@@ -309,6 +312,32 @@ class ElrsLink(Link):
     def __init__(self, number, found_at, rate, length, origin, first):
         super().__init__(number, "ExpressLRS 868", "%d packets a second" % rate, found_at, first)
         self.packet_rate, self.length, self.interval, self.origin = rate, length, 1.0 / rate, origin
+        self.hop_interval = ELRS_HOP.get(rate, 4)
+        self.reference = first
+        self.hops = {}
+        self.uid4, self.team, self.identified = None, None, None
+
+    def take(self, packet):
+        super().take(packet)
+        if packet.begins:
+            # number the hop, and which 868 channel it was on
+            n = round((packet.start - self.reference) / self.interval)
+            hop = n // self.hop_interval
+            start_f, spread, count = ELRS_868_BAND
+            channel = round((packet.frequency - start_f) / spread)
+            if 0 <= channel < count:
+                self.hops.setdefault(hop, {})
+                self.hops[hop][channel] = self.hops[hop].get(channel, 0) + 1
+
+    def identify(self, teams, need=12):
+        """Match the observed hop pattern against the registered teams' IDs."""
+        if self.uid4 is not None or len(self.hops) < need:
+            return None
+        obs = [(hop, max(v, key=v.get)) for hop, v in self.hops.items()]
+        return elrs.match_offset(obs, ELRS_868_BAND[2], [u for _, u in teams], need=need)
+
+    def label(self):
+        return "%s · %s" % (":".join("%02x" % b for b in self.uid4), self.team) if self.uid4 else None
 
     def late(self, packet):
         x = (packet.start - self.origin) / self.interval
@@ -346,7 +375,8 @@ class ElrsLink(Link):
         return None
 
     def same_radio(self, other):
-        return self.packet_rate == other.packet_rate
+        # only the same four-byte ID is the same link; rate alone is not enough
+        return self.uid4 is not None and self.uid4 == other.uid4
 
 
 class FixedLink(Link):
@@ -371,10 +401,11 @@ class LinkTracker:
     SILENT = 3.0        # seconds without a packet before a link has stopped
     SETTLING = 5.0      # links found this early were already on the air
 
-    def __init__(self, low, high, network_ids=True):
+    def __init__(self, low, high, network_ids=True, teams=()):
         self.low, self.high = low, high
         # working out an ID says something about who is transmitting: get consent
         self.network_ids = network_ids
+        self.teams = list(teams)       # (name, four-byte ID) of registered ExpressLRS links
         self.checked, self.warned, self.seen = 0.0, set(), set()
         self.links, self.pool, self.events = [], [], []
         self.number = 0
@@ -404,6 +435,8 @@ class LinkTracker:
         if self.network_ids and now >= self.checked + 0.5:
             self.checked = now
             self._identify(now)
+            if self.teams:
+                self._identify_elrs(now)
         self._noise(now, rise_db)
         expired = [p for p in self.pool if p.start < now - self.KEEP]
         self.pool = [p for p in self.pool if p.start >= now - self.KEEP]
@@ -477,6 +510,28 @@ class LinkTracker:
                 self.warned.add((a.number, b.number))
                 self.events.append({"kind": "shared-id", "t": b.first, "raised": now, "link": b.number,
                                     "links": [a.number, b.number], "network": a.network})
+
+    def _identify_elrs(self, now):
+        found = {}
+        for link in self.links:
+            if isinstance(link, ElrsLink) and link.uid4 is not None:
+                found.setdefault(link.uid4, []).append(link.number)
+        for link in self.links:
+            if not (isinstance(link, ElrsLink) and link.active and link.uid4 is None):
+                continue
+            got = link.identify(self.teams)
+            if got:
+                link.uid4 = got[0]
+                link.team = next((name for name, uid in self.teams if uid == got[0]), None)
+                link.identified = now
+                self.events.append({"kind": "identified", "t": link.first, "raised": now,
+                                    "link": link.number, "label": link.label()})
+                mates = found.get(link.uid4, [])
+                if mates and (mates[0], link.number) not in self.warned:
+                    self.warned.add((mates[0], link.number))
+                    self.events.append({"kind": "shared-id", "t": link.first, "raised": now,
+                                        "link": link.number, "links": [mates[0], link.number], "network": link.label()})
+                found.setdefault(link.uid4, []).append(link.number)
 
     def _fixed(self, clean, now):
         groups = defaultdict(list)

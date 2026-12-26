@@ -26,6 +26,12 @@ def sik(net_id, start=0.0, stop=1e9, air=20, ground=32, band=LOW, ppm=0.0, rate=
                    duty=10 if band is LOW else 100, ppm=ppm, crystals=crystals)
 
 
+TEAMS_868 = [
+    ("Team 3 Aquila", (0x12, 0x34, 0x56, 0x78)),
+    ("Team 7 Kestrel", (0x5C, 0xB2, 0x19, 0x40)),
+    ("Team 1 Falcon", (0x22, 0x9D, 0xE1, 0x05)),
+    ("Team 9 Harrier", (0xF0, 0x3A, 0x77, 0xCA)),
+]
 SCENARIOS = [
     {
         "id": "third", "title": "A third link starts", "centre": 433920000, "open": 39,
@@ -56,12 +62,23 @@ SCENARIOS = [
         "id": "rc", "title": "A control link on the telemetry band", "centre": 866500000, "open": 36,
         "about": "Two teams have telemetry at 865 to 868 MHz. An ExpressLRS control link, which the event rules do not allow here, runs from 42 to 70 seconds.",
         "sources": lambda: [sik(25, air=20, ground=33, band=HIGH), sik(12, air=14, ground=29, band=HIGH, ppm=5),
-                            ElrsLink(3, 100, 42, 70, ground_db=31, air_db=17)],
+                            ElrsLink((0x12, 0x34, 0x56, 0x78), 100, 42, 70, ground_db=31, air_db=17)],
     },
     {
         "id": "noise", "title": "The band turns noisy", "centre": 433920000, "open": 33,
         "about": "Two telemetry links are running when something raises the noise by 18 dB, from 40 to 60 seconds.",
         "sources": lambda: [sik(103, air=16, ground=35, ppm=-3), sik(42, air=13, ground=26, ppm=6), NoiseBurst(40, 60, 18)],
+    },
+    {
+        "id": "elrs868", "title": "ExpressLRS on 868 MHz, identified live", "centre": 866425000, "open": 2,
+        "rate": 6500000, "seconds": 45, "teams": TEAMS_868,
+        "about": "The HackRF watches the whole 865 to 870 MHz band, so it sees every ExpressLRS channel. The live "
+                 "monitor works out each link\u2019s four-byte ID from its hop order and matches it to the registered "
+                 "team, within a second or two. Two teams fly in turn. An unregistered link also appears, and is not "
+                 "matched to any team.",
+        "sources": lambda: [ElrsLink(TEAMS_868[0][1], 100, 3, 21, ground_db=30, air_db=20, ppm=5),
+                            ElrsLink(TEAMS_868[1][1], 50, 24, 45, ground_db=28, air_db=18, ppm=-7),
+                            ElrsLink((0x99, 0x44, 0xC1, 0x7B), 100, 30, 45, ground_db=27, air_db=17, ppm=3)],
     },
     {
         "id": "quiet", "title": "A quiet field", "centre": 433920000, "open": 20,
@@ -75,15 +92,18 @@ SECONDS = 90
 def run(job):
     folder, index = job
     s = SCENARIOS[index]
+    rate, seconds, teams = s.get("rate", RATE), s.get("seconds", SECONDS), s.get("teams", ())
     began = time.time()
-    scene = Scene(s["centre"], s["sources"](), SECONDS, RATE, seed=100 + index)
+    scene = Scene(s["centre"], s["sources"](), seconds, rate, seed=100 + index)
     path = os.path.join(folder, s["id"])
-    history = History(path, 512 / RATE, tile=16384)
-    monitor = Monitor(s["centre"], RATE, history)
+    history = History(path, 512 / rate, tile=16384)
+    monitor = Monitor(s["centre"], rate, history, teams=teams)
     for raw in scene.blocks():
         monitor.feed(raw)
     about = {k: s[k] for k in ("id", "title", "about", "centre", "open")}
-    about.update({"span": RATE, "bins": 256, "seconds": SECONDS, "start": "2027-06-29T10:00:00Z", "simulated": True})
+    about.update({"span": rate, "bins": 256, "seconds": seconds, "start": "2027-06-29T10:00:00Z", "simulated": True})
+    if teams:
+        about["teams"] = [{"name": name, "id": ":".join("%02x" % b for b in uid)} for name, uid in teams]
     data = write(path, monitor, about, history.close())
     result = score(scene, monitor)
     print("%-6s %5.0f s  links %d of %d, extra %d, alert delays %s, IDs right %d of %d, wrong %d" % (
@@ -99,7 +119,7 @@ def score(scene, monitor):
         if isinstance(link, KeyFob):
             continue
         # the same radio switched on again counts once; two at the same time are two
-        again = next((k for k, parts in real.items() if k[:2] == (link.kind, getattr(link, "net_id", i))
+        again = next((k for k, parts in real.items() if k[:2] == (link.kind, getattr(link, "net_id", getattr(link, "uid4", i)))
                       and all(scene.links[j].stop <= link.start for j in parts)), None)
         real.setdefault(again or (link.kind, getattr(link, "net_id", i), i), []).append(i)
     truth = [p for p in scene.packets if abs(p[2] - scene.centre) < scene.rate * 0.47]
@@ -127,7 +147,7 @@ def score(scene, monitor):
                      if e["kind"] in ("present", "started", "resumed") and e["link"] in mine and e["raised"] >= begun]
             if heard and begun > 5:
                 delays.append(round(min(heard) - begun, 2))
-    named = [(x.network, scene.links[best[x.number]].net_id) for x in monitor.tracker.links
+    named = [(x.network, getattr(scene.links[best[x.number]], "net_id", None)) for x in monitor.tracker.links
              if x.number in used and getattr(scene.links[best[x.number]], "net_id", None) is not None]
     extra = [x.number for x in monitor.tracker.links if x.number not in used]
     return {"real": len(real), "found": found, "extra": len(extra), "delays": delays,

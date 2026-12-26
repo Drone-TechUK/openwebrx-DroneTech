@@ -12,6 +12,7 @@ Signal strengths, fading and message sizes are assumptions, not measurements.
 
 import numpy as np
 
+from owrx.monitor import elrs as sik_elrs
 from owrx.monitor import sik
 
 class SikLink:
@@ -70,34 +71,33 @@ class SikLink:
         return np.exp(2j * np.pi * np.cumsum(smooth) * 32000 / rate)
 
 
-# packets a second: (spreading factor, seconds on air, packets per hop)
+# ExpressLRS EU868: first channel frequency, spacing, channel count (lib/FHSS/FHSS.cpp)
+ELRS_EU868 = (863275000, 525000, 13)
+# packets a second -> (spreading factor, seconds on air, packets per hop)
 ELRS_900 = {200: (6, 0.00438, 4), 100: (7, 0.00877, 4), 50: (8, 0.01856, 4), 25: (9, 0.02995, 2)}
-ELRS_EU868 = (863275000, 869575000, 13)
 
 
 class ElrsLink:
-    """An ExpressLRS 868 MHz control link."""
+    """An ExpressLRS 868 MHz control link, hopping on its real ID-seeded order."""
 
     kind = "ExpressLRS 868"
 
-    def __init__(self, uid, packet_rate=100, start=0.0, stop=1e9, ground_db=35.0, air_db=18.0,
-                 telemetry=32, ppm=0.0):
-        self.uid, self.packet_rate, self.start, self.stop = uid, packet_rate, start, stop
-        self.levels, self.telemetry, self.ppm = (air_db, ground_db), telemetry, ppm
+    def __init__(self, uid4, packet_rate=100, start=0.0, stop=1e9, ground_db=35.0, air_db=18.0,
+                 telemetry=32, ppm=0.0, version=0):
+        self.uid4, self.packet_rate, self.start, self.stop = uid4, packet_rate, start, stop
+        self.levels, self.telemetry, self.ppm, self.version = (air_db, ground_db), telemetry, ppm, version
+        self.sequence = sik_elrs.fhss_sequence(sik_elrs.uid_seed(uid4, version), ELRS_EU868[2])
 
     def packets(self, end, rng):
-        low, high, count = ELRS_EU868
+        start_f, spread, count = ELRS_EU868
         _, length, hop = ELRS_900[self.packet_rate]
-        order = np.random.default_rng(self.uid)
-        interval, out, sequence = (1 + self.ppm * 1e-6) / self.packet_rate, [], []
-        while len(sequence) < 256:
-            block = list(order.permutation([c for c in range(count) if c != count // 2]))
-            sequence += [count // 2] + block
-        t, n = self.start + rng.uniform(0, interval), 0
+        interval = (1 + self.ppm * 1e-6) / self.packet_rate
+        out, t, n = [], self.start + rng.uniform(0, interval), int(rng.integers(len(self.sequence)) * hop)
         while t < min(end, self.stop):
-            channel = sequence[(n // hop) % len(sequence)]
+            channel = self.sequence[(n // hop) % len(self.sequence)]
             sender = 0 if n % self.telemetry == self.telemetry - 1 else 1
-            out.append((t, length, low + channel * (high - low) / (count - 1), self.levels[sender], sender))
+            frequency = (start_f + channel * spread) * (1 + self.ppm * 1e-6)
+            out.append((t, length, frequency, self.levels[sender], sender))
             t += interval
             n += 1
         return out
