@@ -31,14 +31,19 @@ def trial(job):
     else:
         centre, limits, duty = BANDS[band]
         links = [SikLink(int(n), limits, STARTS if i == count - 1 else 0, air_db=rng.uniform(12, 30),
-                         ground_db=rng.uniform(18, 36), air_rate=rng.uniform(300, 1200), duty=duty, ppm=rng.uniform(-15, 15))
+                         ground_db=rng.uniform(18, 36), air_rate=rng.uniform(300, 1200), duty=duty, ppm=rng.uniform(-15, 15),
+                         crystals=tuple(rng.uniform(-10, 10, 2)))
                  for i, n in enumerate(rng.choice(500, count, replace=False))]
     scene, monitor = Scene(centre, links, SECONDS, seed=seed), Monitor(centre)
     for raw in scene.blocks():
         monitor.feed(raw)
     begun = min(p[0] for p in scene.packets if p[4] == count - 1)
     raised = [e["raised"] - begun for e in monitor.events if e["kind"] in ("present", "started") and e["raised"] > begun]
-    return band, count, sum(x.active for x in monitor.tracker.links), min(raised) if raised else None
+    real = {getattr(x, "net_id", None) for x in links}
+    ids = [getattr(x, "network", None) for x in monitor.tracker.links if x.active and x.kind == "SiK telemetry"]
+    return (band, count, sum(x.active for x in monitor.tracker.links), min(raised) if raised else None,
+            sum(i in real for i in ids if i is not None), sum(i not in real for i in ids if i is not None), len(ids),
+            sum(e["kind"] == "shared-id" for e in monitor.events))
 
 
 def main(path, trials):
@@ -60,7 +65,9 @@ def main(path, trials):
             wait = np.array([99 if r[3] is None else r[3] for r in mine])
             out.append({"band": b, "links": c, "trials": len(mine), "exact": float(np.mean(got == c)),
                         "withinOne": float(np.mean(abs(got - c) <= 1)), "over": float(np.mean(got > c)),
-                        "medianAlert": round(float(np.median(wait)), 2), "within2s": float(np.mean(wait <= 2))})
+                        "medianAlert": round(float(np.median(wait)), 2), "within2s": float(np.mean(wait <= 2)),
+                        "idsRight": sum(r[4] for r in mine), "idsWrong": sum(r[5] for r in mine), "links_": sum(r[6] for r in mine),
+                        "falseShared": sum(r[7] for r in mine)})
             print(out[-1], flush=True)
     with open(path, "w") as f:
         json.dump(out, f, indent=1)

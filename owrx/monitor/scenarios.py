@@ -20,8 +20,10 @@ RATE = 2400000
 
 
 def sik(net_id, start=0.0, stop=1e9, air=20, ground=32, band=LOW, ppm=0.0, rate=900):
+    # every radio's crystal is a little off: up to 8 parts in a million here
+    crystals = (net_id * 37 % 17 - 8, net_id * 53 % 17 - 8)
     return SikLink(net_id, band, start, stop, air_db=air, ground_db=ground, air_rate=rate,
-                   duty=10 if band is LOW else 100, ppm=ppm)
+                   duty=10 if band is LOW else 100, ppm=ppm, crystals=crystals)
 
 
 SCENARIOS = [
@@ -30,6 +32,12 @@ SCENARIOS = [
         "about": "Two teams have telemetry running. A third radio is switched on at 45 seconds.",
         "sources": lambda: [sik(25, air=21, ground=34, ppm=4), sik(77, air=14, ground=27, ppm=-6),
                             sik(42, 45, air=17, ground=25, ppm=9)],
+    },
+    {
+        "id": "shared", "title": "Two teams share a network ID", "centre": 433920000, "open": 39,
+        "about": "Two teams are on the air. At 45 seconds a third switches on with network ID 25, the factory setting, which the first team is already using.",
+        "sources": lambda: [sik(25, air=21, ground=33, ppm=4), sik(142, air=15, ground=28, ppm=-6),
+                            sik(25, 45, air=18, ground=27, ppm=-9)],
     },
     {
         "id": "drop", "title": "A link drops out and returns", "centre": 433920000, "open": 33,
@@ -78,8 +86,9 @@ def run(job):
     about.update({"span": RATE, "bins": 256, "seconds": SECONDS, "start": "2027-06-29T10:00:00Z", "simulated": True})
     data = write(path, monitor, about, history.close())
     result = score(scene, monitor)
-    print("%-6s %5.0f s  links %d of %d, extra %d, alert delays %s" % (
-        s["id"], time.time() - began, result["found"], result["real"], result["extra"], result["delays"]), flush=True)
+    print("%-6s %5.0f s  links %d of %d, extra %d, alert delays %s, IDs right %d of %d, wrong %d" % (
+        s["id"], time.time() - began, result["found"], result["real"], result["extra"], result["delays"],
+        result["idsRight"], result["ids"], result["idsWrong"]), flush=True)
     return dict(about, **result)
 
 
@@ -89,7 +98,10 @@ def score(scene, monitor):
     for i, link in enumerate(scene.links):
         if isinstance(link, KeyFob):
             continue
-        real.setdefault((link.kind, getattr(link, "net_id", getattr(link, "uid", 0))), []).append(i)
+        # the same radio switched on again counts once; two at the same time are two
+        again = next((k for k, parts in real.items() if k[:2] == (link.kind, getattr(link, "net_id", i))
+                      and all(scene.links[j].stop <= link.start for j in parts)), None)
+        real.setdefault(again or (link.kind, getattr(link, "net_id", i), i), []).append(i)
     truth = [p for p in scene.packets if abs(p[2] - scene.centre) < scene.rate * 0.47]
     owner = {}
     at = 0
@@ -115,8 +127,11 @@ def score(scene, monitor):
                      if e["kind"] in ("present", "started", "resumed") and e["link"] in mine and e["raised"] >= begun]
             if heard and begun > 5:
                 delays.append(round(min(heard) - begun, 2))
+    named = [(x.network, scene.links[best[x.number]].net_id) for x in monitor.tracker.links
+             if x.number in used and getattr(scene.links[best[x.number]], "net_id", None) is not None]
     extra = [x.number for x in monitor.tracker.links if x.number not in used]
-    return {"real": len(real), "found": found, "extra": len(extra), "delays": delays}
+    return {"real": len(real), "found": found, "extra": len(extra), "delays": delays,
+            "ids": len(named), "idsRight": sum(a == b for a, b in named), "idsWrong": sum(a not in (None, b) for a, b in named)}
 
 
 def main(folder, wanted):

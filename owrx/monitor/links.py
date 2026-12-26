@@ -7,20 +7,11 @@ frequency, how wide it was and how long it lasted.
 import statistics
 from collections import Counter, defaultdict
 
-SIK_CHANNELS = 10
+from owrx.monitor import sik
 
-
-def _sik_window(air_rate):
-    byte = (8 + 8000000 // (air_rate * 1000)) // 16 + 1
-    latency = (8 + 10 // 2) * byte + 13
-    window = min(3 * (latency + 249 * byte), 25000, 131 * (1000 // 16))
-    return (window + 2 * latency) * 16e-6
-
-
-# time from one hop to the next, for the air rates people use
-SIK_STEPS = sorted({_sik_window(r) for r in (64, 32, 48, 96, 128, 192, 250)}, key=lambda s: abs(s - _sik_window(64)))
-# default and event frequency ranges, divided the way the firmware does it
-SIK_RANGES = ((433050000, 434790000), (865000000, 868000000), (868000000, 870000000), (915000000, 928000000))
+SIK_CHANNELS = sik.CHANNELS
+# time from one hop to the next, for the air rates people use, the usual one first
+SIK_STEPS = [sum(sik.timing(rate)[:2]) for rate in (64, 128, 192, 250, 96, 48, 32)]
 
 # packets a second, seconds on air, packets per hop
 ELRS_RATES = ((200, 0.00438, 4), (100, 0.00877, 4), (100, 0.00669, 4), (50, 0.01856, 4), (25, 0.02995, 2))
@@ -64,7 +55,6 @@ class HopLink(Link):
     opens. Those first packets are the rhythm that tells two links apart.
     """
 
-    REACH = 12000       # Hz a packet may sit from its channel
     OPENING = 0.001     # seconds from the window opening to the first packet
     SHARP = 0.0015      # seconds the first packet may stray
     EDGE = 0.005        # seconds a packet may overrun its window
@@ -75,6 +65,10 @@ class HopLink(Link):
         super().__init__(number, "SiK telemetry", "", found_at, first)
         self.spacing, self.offset, self.step, self.origin = spacing, offset, step, origin
         self.order, self.trust = {}, {}
+        # each radio's crystal is slightly off, so allow more room on wider channels
+        self.reach = max(12000, 0.075 * spacing)
+        self.tones = {}
+        self.network, self.identified, self.doubt = None, None, 0
 
     def channel(self, frequency):
         return round((frequency - self.offset) / self.spacing)
@@ -98,13 +92,13 @@ class HopLink(Link):
         place = self.slot(packet)
         return (place is not None and packet.begins and self.order.get(place[0] % SIK_CHANNELS) == k
                 and abs(place[1] - self.OPENING) < self.SHARP
-                and abs(packet.frequency - self.offset - k * self.spacing) < self.REACH)
+                and abs(packet.frequency - self.offset - k * self.spacing) < self.reach)
 
     def matches(self, packet):
         k = self.channel(packet.frequency)
         # a packet cut by another signal has a less certain centre
         away = packet.frequency - self.offset - k * self.spacing
-        if abs(away) > self.REACH * (1 if packet.clean else 2):
+        if abs(away) > self.reach * (1 if packet.clean else 2):
             return False
         place = self.slot(packet)
         if place is None:
@@ -131,7 +125,30 @@ class HopLink(Link):
             self.origin += 0.1 * (into - self.OPENING)
             if packet.clean:
                 self.offset += 0.05 * away
+                seen, tone = self.tones.get(n, (0, packet.frequency))
+                if abs(tone - packet.frequency) > self.spacing / 2:
+                    seen, tone = 0, packet.frequency
+                self.tones[n] = seen + 1, tone + (packet.frequency - tone) / min(seen + 1, 10)
         return True
+
+    def identify(self, now, on_air=()):
+        """Work out the network ID from the hop order, and keep checking it."""
+        proven = {}
+        for n, k in self.order.items():
+            if self.trust.get(n, 0) >= 2:
+                seen, tone = self.tones.get(n, (0, 0))
+                on_grid = self.offset + k * self.spacing
+                proven[n] = tone if seen and self.channel(tone) == k else on_grid
+        found = sik.network_id(proven, self.spacing, on_air)
+        if found is not None and self.network is None:
+            self.network, self.identified, self.doubt = found, now, 0
+        elif found != self.network and len(proven) >= 7:
+            # one bad look proves nothing: three in a row do
+            self.doubt += 1
+            if self.doubt >= 3:
+                self.network, self.identified, self.doubt = found, now if found is not None else None, 0
+        else:
+            self.doubt = 0
 
     @classmethod
     def form(cls, pool, number, now):
@@ -140,10 +157,10 @@ class HopLink(Link):
             return None
         near = statistics.median(p.frequency for p in pool)
         best = None
-        for low, high in SIK_RANGES:
+        for low, high in sik.RANGES:
             if not low - 2e6 < near < high + 2e6:
                 continue
-            spacing = (high - low) // (SIK_CHANNELS + 2)
+            spacing = sik.spacing(low, high)
             for group in cls._clusters(pool, spacing):
                 for step in SIK_STEPS:
                     fit = cls._fit(group, spacing, step)
@@ -250,7 +267,7 @@ class HopLink(Link):
         if self.spacing != other.spacing or self.step != other.step:
             return False
         apart = abs((self.offset - other.offset + self.spacing / 2) % self.spacing - self.spacing / 2)
-        if apart > 10000:
+        if apart > max(10000, 0.07 * self.spacing):
             return False
         turn, shift = self._turn(other)
         both = [(self.order.get((n + turn) % SIK_CHANNELS), k + shift) for n, k in other.order.items()]
@@ -272,7 +289,7 @@ class HopLink(Link):
         if self.spacing != other.spacing:
             return False
         apart = abs((self.offset - other.offset + self.spacing / 2) % self.spacing - self.spacing / 2)
-        if apart > 9000:
+        if apart > max(9000, 0.06 * self.spacing):
             return False
         shift = round((other.offset - self.offset) / self.spacing)
         a = {n: c - shift for n, c in self.order.items()}
@@ -354,8 +371,11 @@ class LinkTracker:
     SILENT = 3.0        # seconds without a packet before a link has stopped
     SETTLING = 5.0      # links found this early were already on the air
 
-    def __init__(self, low, high):
+    def __init__(self, low, high, network_ids=True):
         self.low, self.high = low, high
+        # working out an ID says something about who is transmitting: get consent
+        self.network_ids = network_ids
+        self.checked, self.warned = 0.0, set()
         self.links, self.pool, self.events = [], [], []
         self.number = 0
         self.raised = False
@@ -381,6 +401,9 @@ class LinkTracker:
                 self.pool.append(p)
         self._form(now)
         self._stop(now)
+        if self.network_ids and now >= self.checked + 0.5:
+            self.checked = now
+            self._identify(now)
         self._noise(now, rise_db)
         expired = [p for p in self.pool if p.start < now - self.KEEP]
         self.pool = [p for p in self.pool if p.start >= now - self.KEEP]
@@ -432,6 +455,25 @@ class LinkTracker:
             self.links.append(link)
             self.links.sort(key=lambda x: x.number)
             self.events.append({"kind": kind, "t": began, "raised": now, "link": link.number})
+
+    def _identify(self, now):
+        hops = [x for x in self.links if x.active and isinstance(x, HopLink)]
+        for link in hops:
+            link.identify(now, {x.network for x in hops if x is not link and x.network is not None})
+        for i, a in enumerate(hops):
+            for b in hops[i + 1:]:
+                if a.network is None or a.network != b.network or (a.number, b.number) in self.warned:
+                    continue
+                if a.in_step(b):
+                    # one pair of radios seen twice, not two pairs
+                    a.absorb(b)
+                    a.count += b.count
+                    self.links.remove(b)
+                    self.events.append({"kind": "merged", "t": now, "raised": now, "link": b.number, "into": a.number})
+                    return
+                self.warned.add((a.number, b.number))
+                self.events.append({"kind": "shared-id", "t": b.first, "raised": now, "link": b.number,
+                                    "links": [a.number, b.number], "network": a.network})
 
     def _fixed(self, clean, now):
         groups = defaultdict(list)

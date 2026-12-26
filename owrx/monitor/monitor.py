@@ -7,10 +7,10 @@ from owrx.monitor.packets import PacketFinder, Spectrum
 
 
 class Monitor:
-    def __init__(self, centre, rate=2400000, history=None):
+    def __init__(self, centre, rate=2400000, history=None, network_ids=True):
         self.spectrum = Spectrum(rate)
         self.finder = PacketFinder(rate, centre)
-        self.tracker = LinkTracker(centre - rate * 0.47, centre + rate * 0.47)
+        self.tracker = LinkTracker(centre - rate * 0.47, centre + rate * 0.47, network_ids)
         self.history = history
         self.packets = []
         self.events = []

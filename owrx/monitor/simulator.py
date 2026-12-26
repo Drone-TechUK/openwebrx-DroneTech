@@ -12,43 +12,7 @@ Signal strengths, fading and message sizes are assumptions, not measurements.
 
 import numpy as np
 
-SIK_TICK = 16e-6
-
-
-def _sik_rng(seed):
-    state = seed & 0xFFFFFFFF
-
-    def rand():
-        nonlocal state
-        state = (state * 1103515245 + 12345) & 0xFFFFFFFF
-        return (state >> 16) & 0x7FFF
-
-    return rand
-
-
-def sik_timing(air_rate=64):
-    """Transmit window and silence, in seconds, for an air rate in kbit/s."""
-    byte = (8 + 8000000 // (air_rate * 1000)) // 16 + 1
-    latency = (8 + 10 // 2) * byte + 13
-    window = min(3 * (latency + 249 * byte), 25000, 131 * (1000 // 16))
-    return window * SIK_TICK, 2 * latency * SIK_TICK, byte * SIK_TICK
-
-
-def sik_channels(net_id, low, high, count=10):
-    """Channel frequencies in hop order, as the firmware works them out."""
-    spacing = (high - low) // (count + 2)
-    rand = _sik_rng(net_id)
-    skew = (rand() * 625) & 0xFFFF
-    if skew & 0x8000:
-        skew |= 0xFFFF0000
-    base = low + spacing // 2 + (skew % spacing if count > 5 else 0)
-    order = list(range(count))
-    rand = _sik_rng(net_id)
-    for i in range(count - 1):
-        j = (rand() & 0xFF) % count
-        order[i], order[j] = order[j], order[i]
-    return [base + spacing * c for c in order]
-
+from owrx.monitor import sik
 
 class SikLink:
     """A pair of SiK telemetry radios: an aircraft end and a ground end."""
@@ -56,15 +20,17 @@ class SikLink:
     kind = "SiK telemetry"
 
     def __init__(self, net_id, band, start=0.0, stop=1e9, air_db=25.0, ground_db=35.0,
-                 air_rate=900, ground_rate=60, duty=100, ppm=0.0):
+                 air_rate=900, ground_rate=60, duty=100, ppm=0.0, crystals=(0.0, 0.0)):
         self.net_id, self.band, self.start, self.stop = net_id, band, start, stop
         self.levels = (air_db, ground_db)
         self.rates = (air_rate, ground_rate)
         self.duty, self.ppm = duty, ppm
+        # parts in a million by which each end is off frequency
+        self.crystals = crystals
 
     def packets(self, end, rng):
-        window, silence, byte = sik_timing()
-        channels = sik_channels(self.net_id, *self.band)
+        window, silence, byte = sik.timing()
+        channels = sik.channels(self.net_id, *self.band)
         clock = 1 + self.ppm * 1e-6
         step = (window + silence) * clock
         queue, average = [0.0, 0.0], [0.0, 0.0]
@@ -86,7 +52,7 @@ class SikLink:
                 length = (17 + size) * byte
                 if now + length > turn_end:
                     break
-                out.append((now, length, channels[n % 10], self.levels[sender], sender))
+                out.append((now, length, channels[n % 10] * (1 + self.crystals[sender] * 1e-6), self.levels[sender], sender))
                 queue[sender] -= size
                 sent[sender] += length
                 now += length + rng.uniform(0.0015, 0.004)

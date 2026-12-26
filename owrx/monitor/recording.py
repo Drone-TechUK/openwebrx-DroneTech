@@ -13,6 +13,7 @@ def describe(link):
         "number": link.number, "kind": link.kind, "detail": link.detail,
         "first": round(float(link.first), 4), "found": round(float(link.found_at), 3), "last": round(float(link.last), 4),
         "active": link.active, "packets": link.count, "low": int(round(low)), "high": int(round(high)),
+        "network": getattr(link, "network", None), "identified": getattr(link, "identified", None),
     }
 
 
@@ -47,6 +48,6 @@ def _db(ratio):
 def write_csv(path, links, start):
     with open(path, "w", newline="") as f:
         out = csv.writer(f)
-        out.writerow(["link", "type", "first heard (s)", "last heard (s)", "packets", "low (MHz)", "high (MHz)", "recording started"])
+        out.writerow(["link", "type", "first heard (s)", "last heard (s)", "packets", "low (MHz)", "high (MHz)", "network ID", "recording started"])
         for x in links:
-            out.writerow([x["number"], x["kind"], x["first"], x["last"], x["packets"], x["low"] / 1e6, x["high"] / 1e6, start])
+            out.writerow([x["number"], x["kind"], x["first"], x["last"], x["packets"], x["low"] / 1e6, x["high"] / 1e6, x["network"], start])

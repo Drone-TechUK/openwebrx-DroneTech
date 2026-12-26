@@ -2,7 +2,7 @@
 {
 const $ = id => document.getElementById(id);
 const BASE = "recordings/";
-const ALERTS = ["started", "noise-up"];
+const ALERTS = ["started", "noise-up", "shared-id"], FACTORY = 25;
 let rec, packets = [], byLink = {}, sessions = [], accuracy = [];
 let now = 0, t0 = 0, t1 = 20, live = true, playing = true, speed = 1, focus = null, colour = true;
 let marks = [], listed = -1, loading = 0, sound = null, theme = {}, dirty = true, alertTime = null, last = 0, slow = 0, drawn = 0;
@@ -215,7 +215,7 @@ function drawOverview() {
     const done = clamp(now / rec.seconds, 0, 1);
     c.drawImage(mini, 0, 0, Math.max(1, mini.width * done), 64, 0, 0, w * done, h);
   }
-  for (const e of [...rec.events, ...marks]) if (e.raised <= now && ["started", "stopped", "resumed", "noise-up", "mark"].includes(e.kind)) {
+  for (const e of [...rec.events, ...marks]) if (e.raised <= now && ["started", "stopped", "resumed", "noise-up", "shared-id", "mark"].includes(e.kind)) {
     c.fillStyle = theme.ink; c.beginPath();
     c.moveTo(x(e.t) - 6, 0); c.lineTo(x(e.t) + 6, 0); c.lineTo(x(e.t), 9); c.fill();
   }
@@ -246,7 +246,7 @@ function rows() {
     let row = box.querySelector(`[data-link="${l.number}"]`);
     if (!row) {
       row = make("button", { className: "link", type: "button" },
-        make("div", { className: "who" }, make("i"), make("b", { textContent: `Link ${l.number}` }), make("span", { className: "kind" }), make("span", { className: "range" }), make("span", { className: "seen" })),
+        make("div", { className: "who" }, make("i"), make("b", { textContent: `Link ${l.number}` }), make("span", { className: "kind" }), make("span", { className: "id" }), make("span", { className: "range" }), make("span", { className: "seen" })),
         make("canvas"), make("div", { className: "db" }));
       row.dataset.link = l.number;
       row.style.setProperty("--c", `var(--l${Math.min(9, l.number)})`);
@@ -258,6 +258,10 @@ function rows() {
     }
     const here = air.find(s => s[0] === l.number), mine = byLink[l.number] || [];
     const at = firstPacket(mine, t) - 1, lastHeard = at >= 0 ? mine[at].t + mine[at].len : l.first;
+    const id = row.querySelector(".id"), shared = [...rec.events].filter(e => e.kind === "shared-id" && e.raised <= now && e.links.includes(l.number));
+    id.hidden = l.network === null || l.network === undefined || l.identified > now;
+    id.textContent = `network ID ${l.network}` + (shared.length ? `, shared with link ${shared.flatMap(e => e.links).filter(n => n !== l.number).join(" and ")}` : l.network === FACTORY ? " (factory setting)" : "");
+    id.classList.toggle("warn", shared.length > 0);
     row.classList.toggle("off", !here);
     row.querySelector(".seen").textContent = here ? `since ${stamp(l.first)}` : t < l.first ? "not yet on the air" : `${stamp(l.first)} to ${stamp(lastHeard)}`;
     const db = row.querySelector(".db");
@@ -287,6 +291,8 @@ function words(e) {
     case "started": return [`New link ${e.link}`, `${l.kind}, reported ${(e.raised - e.t).toFixed(1)} s after its first packet`];
     case "resumed": return [`Link ${e.link} came back`, l.kind];
     case "stopped": return [`Link ${e.link} stopped`, "Last packet heard at this time"];
+    case "shared-id": return [`Links ${e.links.join(" and ")} share network ID ${e.network}`, "Their radios could pick each other up. Give one team a different ID"];
+    case "merged": return [`Link ${e.link} was link ${e.into}`, "The same radio had been counted twice"];
     case "noise-up": return [`Noise rose by ${e.db} dB`, "Across the whole band"];
     case "noise-down": return ["Noise back to normal", ""];
     case "brief": return [`Short signal at ${mhz(e.frequency)} MHz`, `${e.seconds.toFixed(2)} s, too brief to be a link`];
@@ -307,7 +313,7 @@ function timeline() {
 }
 function raise(e) {
   const [title, more] = words(e);
-  $("alertTitle").textContent = title + " at " + stamp(e.t, 1) + ".";
+  $("alertTitle").textContent = e.kind === "shared-id" ? title + "." : title + " at " + stamp(e.t, 1) + ".";
   $("alertText").textContent = more + ".";
   alertTime = e;
   $("alert").hidden = false;
@@ -442,8 +448,8 @@ async function save(name, table) {
   } catch (e) { say("Not saved."); }
 }
 const day = () => rec.start.slice(0, 10);
-$("saveLinks").onclick = () => save(`links-${rec.id}.csv`, [["link", "type", "first heard (UTC)", "last heard (UTC)", "packets", "lowest channel (MHz)", "highest channel (MHz)"],
-  ...rec.links.filter(l => l.found <= now).map(l => { const m = (byLink[l.number] || []).filter(p => p.t <= now), z = m[m.length - 1]; return [l.number, l.kind, day() + " " + stamp(l.first, 3), day() + " " + stamp(z ? z.t + z.len : l.last, 3), m.length, mhz(l.low), mhz(l.high)]; })]);
+$("saveLinks").onclick = () => save(`links-${rec.id}.csv`, [["link", "type", "first heard (UTC)", "last heard (UTC)", "packets", "lowest channel (MHz)", "highest channel (MHz)", "network ID"],
+  ...rec.links.filter(l => l.found <= now).map(l => { const m = (byLink[l.number] || []).filter(p => p.t <= now), z = m[m.length - 1]; return [l.number, l.kind, day() + " " + stamp(l.first, 3), day() + " " + stamp(z ? z.t + z.len : l.last, 3), m.length, mhz(l.low), mhz(l.high), l.identified && l.identified <= now ? l.network : ""]; })]);
 $("saveEvents").onclick = () => save(`timeline-${rec.id}.csv`, [["time (UTC)", "event", "detail", "reported (UTC)"],
   ...[...rec.events, ...marks].filter(e => e.raised <= now).sort((a, b) => a.t - b.t).map(e => [day() + " " + stamp(e.t, 3), ...words(e), day() + " " + stamp(e.raised, 3)])]);
 
@@ -458,13 +464,16 @@ function check() {
   $("checkText").textContent = s.about;
   const line = (a, ...b) => make("tr", {}, make("th", { scope: "row", textContent: a }), ...b.map(x => make("td", { textContent: x })));
   $("truth").replaceChildren(make("tbody", {}, line("Links really on the air", n), line("Links found", s.found), line("False links", s.extra),
-    line("Time from switch-on to alert", s.delays.length ? s.delays.map(d => d.toFixed(1) + " s").join(", ") : "no switch-ons")));
+    ...(s.ids ? [line("Network IDs worked out", s.idsWrong ? `${s.idsRight} right, ${s.idsWrong} wrong` : `${s.idsRight} of ${s.ids}, all right`)] : []), line("Time from switch-on to alert", s.delays.length ? s.delays.map(d => d.toFixed(1) + " s").join(", ") : "no switch-ons")));
   const bands = [...new Set(accuracy.map(a => a.band))], counts = [...new Set(accuracy.map(a => a.links))].sort((a, b) => a - b);
   if (!accuracy.length) return;
   $("accuracy").replaceChildren(make("thead", {}, make("tr", {}, ...["Radios on", ...bands].map(x => make("th", { textContent: x })))),
     make("tbody", {}, ...counts.map(c => line(c, ...bands.map(b => { const a = accuracy.find(x => x.band === b && x.links === c); return a ? Math.round(a.exact * 100) + "%" : ""; })))));
   const worst = accuracy.filter(a => a.links <= 4), quick = worst.reduce((x, a) => x + a.within2s * a.trials, 0) / worst.reduce((x, a) => x + a.trials, 0);
-  $("accuracyNote").textContent = `Share of ${accuracy[0].trials} random tries, per box, where the count was exactly right. With up to 4 radios, the alert came within 2 seconds of switch-on ${Math.round(quick * 100)}% of the time.`;
+  $("accuracyNote").textContent = `Share of ${accuracy[0].trials} random tries, per box, where the count was exactly right. With up to 4 radios, the alert came within 2 seconds of switch-on ${Math.round(quick * 100)}% of the time.` + (() => {
+    const sum = k => accuracy.reduce((x, a) => x + (a[k] || 0), 0), right = sum("idsRight"), wrong = sum("idsWrong"), all = sum("links_");
+    return all ? ` Of ${all} telemetry links found, the network ID was right for ${right}, wrong for ${wrong} and not worked out for ${all - right - wrong}.` : "";
+  })();
   $("limits").textContent = "Radio timings and hop orders follow the published SiK and ExpressLRS firmware. Signal strengths, fading and message sizes are assumptions. This has not been tried with a real radio or on a Raspberry Pi.";
 }
 

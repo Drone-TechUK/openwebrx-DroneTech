@@ -6,7 +6,8 @@ from owrx.monitor.history import History, write_png
 from owrx.monitor.links import LinkTracker
 from owrx.monitor.monitor import Monitor
 from owrx.monitor.packets import Packet
-from owrx.monitor.simulator import ElrsLink, KeyFob, NoiseBurst, Scene, SikLink, sik_channels, sik_timing
+from owrx.monitor import sik
+from owrx.monitor.simulator import ElrsLink, KeyFob, NoiseBurst, Scene, SikLink
 
 LOW, HIGH = (433050000, 434790000), (865000000, 868000000)
 
@@ -24,16 +25,51 @@ def kinds(monitor):
 
 class SimulatorTest(TestCase):
     def test_sik_timing_matches_firmware(self):
-        window, silence, byte = sik_timing(64)
+        window, silence, byte = sik.timing(64)
         self.assertAlmostEqual(window, 0.113808, 6)
         self.assertAlmostEqual(silence, 0.00416, 6)
         self.assertAlmostEqual(byte, 0.000144, 6)
 
     def test_each_network_has_its_own_channels(self):
-        a, b = sik_channels(25, *LOW), sik_channels(42, *LOW)
+        a, b = sik.channels(25, *LOW), sik.channels(42, *LOW)
         self.assertEqual(len(set(a)), 10)
         self.assertTrue(all(LOW[0] < f < LOW[1] for f in a + b))
         self.assertNotEqual(a, b)
+
+
+class NetworkIdTest(TestCase):
+    def heard(self, network, band, off=0.0, count=10):
+        tones = sik.channels(network, *band)
+        return {(n + 3) % 10: tones[n] * (1 + off) for n in range(count)}
+
+    def test_hop_order_gives_the_id(self):
+        for network in (25, 42, 499):
+            for band in (LOW, HIGH):
+                step = sik.spacing(*band)
+                self.assertEqual(sik.network_id(self.heard(network, band, 8e-6), step), network)
+
+    def test_too_little_evidence_gives_no_id(self):
+        self.assertIsNone(sik.network_id(self.heard(25, LOW, count=6), sik.spacing(*LOW)))
+
+    def test_an_order_no_id_makes_gives_no_id(self):
+        tones = sorted(sik.channels(25, *LOW))
+        self.assertIsNone(sik.network_id(dict(enumerate(tones)), sik.spacing(*LOW)))
+
+    def test_two_radios_on_one_id_raise_a_warning(self):
+        monitor = listen(433920000, [SikLink(25, LOW, duty=10), SikLink(25, LOW, start=5, duty=10, ppm=6)], 11, seed=2)
+        warning = [e for e in monitor.events if e["kind"] == "shared-id"]
+        self.assertEqual([(e["links"], e["network"]) for e in warning], [([1, 2], 25)])
+
+    def test_different_ids_raise_no_warning(self):
+        monitor = listen(433920000, [SikLink(n, LOW, duty=10, crystals=(7, -7)) for n in (25, 42, 77)], 8)
+        self.assertEqual([x.network for x in sorted(monitor.tracker.links, key=lambda x: x.network)], [25, 42, 77])
+        self.assertNotIn("shared-id", kinds(monitor))
+
+    def test_ids_can_be_switched_off(self):
+        monitor = Monitor(433920000, network_ids=False)
+        for raw in Scene(433920000, [SikLink(25, LOW)], 5).blocks():
+            monitor.feed(raw)
+        self.assertEqual([x.network for x in monitor.tracker.links], [None])
 
 
 class MonitorTest(TestCase):
