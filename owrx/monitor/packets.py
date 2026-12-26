@@ -1,0 +1,205 @@
+"""Finds individual packets in a stream of 8-bit I/Q samples."""
+
+import numpy as np
+
+BINS = 256
+AVERAGE = 2
+
+
+class Spectrum:
+    """Turns raw samples into power per frequency bin, relative to the noise."""
+
+    def __init__(self, rate):
+        self.rate = rate
+        self.step = BINS * AVERAGE / rate
+        self.rest = np.zeros(0, np.uint8)
+        self.window = np.hanning(BINS).astype(np.float32)
+        self.floor = None
+        self.recent = []
+        self.rise = 1.0
+
+    def feed(self, raw):
+        """Return (power relative to the usual floor, current rise of the floor)."""
+        raw = np.concatenate((self.rest, raw)) if len(self.rest) else raw
+        size = BINS * AVERAGE * 2
+        rows = len(raw) // size
+        self.rest = raw[rows * size:].copy()
+        if not rows:
+            return np.zeros((0, BINS), np.float32), self.rise
+        x = raw[:rows * size].astype(np.float32) - 127.5
+        x = (x[0::2] + 1j * x[1::2]).reshape(-1, BINS)
+        power = np.abs(np.fft.fft(x * self.window, axis=1)) ** 2
+        power = np.fft.fftshift(power, axes=1).reshape(rows, AVERAGE, BINS).mean(axis=1)
+        # the dongle always shows a spike at the centre: fill it from both sides
+        middle = BINS // 2
+        for i in (-1, 0, 1):
+            power[:, middle + i] = (power[:, middle - 3] + power[:, middle + 3]) / 2
+        self._track_floor(power)
+        return (power / self.floor).astype(np.float32), self.rise
+
+    def _track_floor(self, power):
+        # A quarter of the way up from the quietest reading is almost always noise.
+        # For two averaged spectra that point sits at 0.4805 of the mean.
+        quiet = np.percentile(power, 25, axis=0) / 0.4805
+        if self.floor is None:
+            self.floor = self._smooth(quiet)
+        self.rise = max(1.0, float(np.percentile(quiet / self.floor, 25)))
+        # do not learn a raised floor as normal
+        if self.rise < 1.6:
+            self.recent = (self.recent + [quiet])[-40:]
+            self.floor = self._smooth(np.percentile(self.recent, 25, axis=0))
+
+    @staticmethod
+    def _smooth(x):
+        padded = np.pad(x, 4, mode="edge")
+        return np.convolve(padded, np.ones(9) / 9, "valid")
+
+
+class Packet:
+    """One transmission.
+
+    `clean` means nothing else overlapped it. `begins` means its start time can
+    be trusted, even if another signal joined before it ended.
+    """
+
+    __slots__ = ("start", "end", "frequency", "width", "level", "clean", "begins", "link")
+
+    def __init__(self, start, end, frequency, width, level, clean, begins=None):
+        self.start, self.end, self.frequency = start, end, frequency
+        self.width, self.level, self.clean = width, level, clean
+        self.begins = clean if begins is None else begins
+        self.link = None
+
+    @property
+    def length(self):
+        return self.end - self.start
+
+
+class _Track:
+    __slots__ = ("first", "last", "low", "high", "rows", "total", "head", "tail", "clean", "recent")
+
+    def __init__(self, row, low, high, clean):
+        self.first = self.last = row
+        self.low, self.high = low, high
+        self.rows, self.clean = 0, clean
+        self.total = np.zeros(BINS)
+        self.head = self.tail = 0.0
+        self.recent = []
+
+
+class PacketFinder:
+    """Joins neighbouring bins and rows above the noise into packets."""
+
+    THRESHOLD = 4.5     # power over the noise, averaged over seven bins
+    DEPTH = 0.015       # ignore skirts this far below a signal's own peak
+    SPLASH = 0.006      # ignore islands this far below a stronger signal nearby
+    NEARBY = 50         # bins
+    GAP, THIN_GAP = 1, 12   # rows that may be missing inside a packet
+    THIN = 8            # bins: on-off keyed signals are this narrow
+    SETTLE = 6          # rows for a chirp to show its full width
+    WIDEST = 80         # bins: more than any single link here uses
+    LONGEST = 1.0       # seconds: longer signals are reported in pieces
+
+    def __init__(self, rate, centre):
+        self.bin = rate / BINS
+        self.step = BINS * AVERAGE / rate
+        self.centre = centre
+        self.row = 0
+        self.open = []
+
+    def feed(self, power, rise):
+        found = []
+        rows = len(power)
+        if not rows:
+            return found
+        total = np.cumsum(np.pad(power, ((0, 0), (4, 3)), mode="edge"), axis=1)
+        smooth = (total[:, 7:] - total[:, :-7]) / 7
+        mask = np.zeros((rows, BINS + 2), np.int8)
+        mask[:, 1:-1] = smooth > self.THRESHOLD * rise
+        mask[:, :4] = mask[:, -4:] = 0
+        change = np.diff(mask, axis=1)
+        row_of, low = np.nonzero(change == 1)
+        high = np.nonzero(change == -1)[1]
+        runs = [(r, a, b, float(smooth[r, a:b].max()))
+                for r, a, b in zip(row_of.tolist(), low.tolist(), high.tolist()) if b - a >= 3]
+        strongest = {}
+        for r, a, b, top in runs:
+            if top > strongest.get(r, (0,))[0]:
+                strongest[r] = (top, a, b)
+        for r, a, b, top in runs:
+            peak, c, d = strongest[r]
+            if top < peak * self.SPLASH and a < d + self.NEARBY and b > c - self.NEARBY:
+                continue
+            line = smooth[r, a:b]
+            keep = np.nonzero(line > line.max() * self.DEPTH)[0]
+            self._add(self.row + r, a + int(keep[0]), a + int(keep[-1]) + 1, power[r], rise, found)
+        self.row += rows
+        self._close(found, rise)
+        return found
+
+    def _gap(self, t):
+        return self.THIN_GAP if t.high - t.low <= self.THIN else self.GAP
+
+    def _add(self, row, a, b, line, rise, found):
+        track, clean = None, True
+        for t in self.open:
+            if t.last >= row - 1 - self._gap(t) and a < t.high + 3 and b > t.low - 3:
+                track = t
+                break
+        if track is not None:
+            low, high = min(track.low, a), max(track.high, b)
+            settled = row - track.first >= self.SETTLE
+            joined = (settled and high - low > track.high - track.low + (10 if track.high - track.low > 30 else 5)) or high - low > self.WIDEST
+            track.recent = [x for x in track.recent if x[0] > row - 9] + [(row, a, b)]
+            lost = max(6, 0.4 * (track.high - track.low))
+            left = row - track.first > 16 and (
+                min(x[1] for x in track.recent) > track.low + lost or
+                max(x[2] for x in track.recent) < track.high - lost)
+            if joined or left or (row - track.first) * self.step > self.LONGEST:
+                # another signal has joined or left: start again from here
+                self.open.remove(track)
+                self._finish(track, found, rise, cut=True)
+                track, clean = None, False
+            else:
+                track.low, track.high = low, high
+        if track is None:
+            track = _Track(row, a, b, clean)
+            self.open.append(track)
+        strength = float(line[a:b].sum())
+        if track.last != row or not track.rows:
+            track.rows += 1
+            track.total += line
+            track.tail = 0.0
+        track.tail += strength
+        if track.rows == 1:
+            track.head = track.tail
+        track.last = row
+
+    def _close(self, found, rise):
+        still = []
+        for t in self.open:
+            if t.last < self.row - 1 - self._gap(t):
+                self._finish(t, found, rise)
+            else:
+                still.append(t)
+        self.open = still
+
+    def _finish(self, t, found, rise, cut=False):
+        if t.rows < 4:
+            return
+        a, b = max(0, t.low - 2), min(BINS, t.high + 2)
+        shape = t.total[a:b] / t.rows - rise
+        smooth = np.convolve(shape, np.ones(3) / 3, "same")
+        top = smooth.max()
+        if top <= 0:
+            return
+        inside = np.nonzero(smooth > top / 10)[0]
+        weights = np.clip(shape[inside[0]:inside[-1] + 1], 0, None)
+        middle = (np.arange(len(weights)) * weights).sum() / weights.sum() + inside[0] + a
+        typical = weights.sum()
+        start = t.first + 1 - min(1.0, max(0.05, t.head / max(typical, 1e-9)))
+        end = t.last + min(1.0, max(0.05, t.tail / max(typical, 1e-9)))
+        found.append(Packet(float(start * self.step), float(end * self.step),
+                            float(self.centre + (middle - BINS / 2) * self.bin),
+                            float((inside[-1] - inside[0] + 1) * self.bin),
+                            float(10 * np.log10(top)), t.clean and not cut, t.clean))

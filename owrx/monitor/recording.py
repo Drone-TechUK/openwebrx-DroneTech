@@ -1,0 +1,52 @@
+"""Writes a monitored session as files that the monitor page can open."""
+
+import csv
+import json
+import os
+
+from owrx.monitor.history import COUNTS_PER_DB
+
+
+def describe(link):
+    low, high = getattr(link, "spread", lambda: (min(link.frequencies, default=0), max(link.frequencies, default=0)))()
+    return {
+        "number": link.number, "kind": link.kind, "detail": link.detail,
+        "first": round(float(link.first), 4), "found": round(float(link.found_at), 3), "last": round(float(link.last), 4),
+        "active": link.active, "packets": link.count, "low": int(round(low)), "high": int(round(high)),
+    }
+
+
+def write(folder, monitor, about, levels):
+    links = [describe(x) for x in monitor.tracker.links]
+    events = [{k: (round(float(v), 3) if k in ("t", "raised") else v) for k, v in e.items()} for e in monitor.events]
+    data = dict(about)
+    data.update({
+        "countsPerDb": COUNTS_PER_DB, "levels": levels, "links": links, "events": events,
+        # one row each quarter second: time, noise rise (dB), [link, strength (dB), packets a second]
+        "states": [[round(t, 2), round(float(_db(rise)), 1),
+                    [[n, None if s is None else round(float(s), 1), r] for n, s, r in active]]
+                   for t, rise, active in monitor.states],
+    })
+    with open(os.path.join(folder, "recording.json"), "w") as f:
+        json.dump(data, f, separators=(",", ":"))
+    centre = about["centre"]
+    # start (0.1 ms), length (0.1 ms), offset from centre (kHz), width (kHz), strength (dB), link
+    packets = [[round(p.start * 1e4), round(p.length * 1e4), round((p.frequency - centre) / 1e3),
+                round(p.width / 1e3), round(float(p.level)), -1 if p.link is None else p.link]
+               for p in sorted(monitor.packets, key=lambda p: p.start)]
+    with open(os.path.join(folder, "packets.json"), "w") as f:
+        f.write("[\n" + ",\n".join(json.dumps(p, separators=(",", ":")) for p in packets) + "\n]\n")
+    return data
+
+
+def _db(ratio):
+    import math
+    return 10 * math.log10(ratio)
+
+
+def write_csv(path, links, start):
+    with open(path, "w", newline="") as f:
+        out = csv.writer(f)
+        out.writerow(["link", "type", "first heard (s)", "last heard (s)", "packets", "low (MHz)", "high (MHz)", "recording started"])
+        for x in links:
+            out.writerow([x["number"], x["kind"], x["first"], x["last"], x["packets"], x["low"] / 1e6, x["high"] / 1e6, start])

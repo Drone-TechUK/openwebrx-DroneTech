@@ -1,0 +1,131 @@
+"""Simulated sessions for trying the link monitor without a radio.
+
+    python3 -m owrx.monitor.scenarios OUTPUT_FOLDER [scenario ...]
+"""
+
+import json
+import os
+import sys
+import time
+from multiprocessing import Pool
+
+from owrx.monitor.history import History
+from owrx.monitor.monitor import Monitor
+from owrx.monitor.recording import write
+from owrx.monitor.simulator import ElrsLink, KeyFob, NoiseBurst, Scene, SikLink
+
+LOW = (433050000, 434790000)
+HIGH = (865000000, 868000000)
+RATE = 2400000
+
+
+def sik(net_id, start=0.0, stop=1e9, air=20, ground=32, band=LOW, ppm=0.0, rate=900):
+    return SikLink(net_id, band, start, stop, air_db=air, ground_db=ground, air_rate=rate,
+                   duty=10 if band is LOW else 100, ppm=ppm)
+
+
+SCENARIOS = [
+    {
+        "id": "third", "title": "A third link starts", "centre": 433920000, "open": 39,
+        "about": "Two teams have telemetry running. A third radio is switched on at 45 seconds.",
+        "sources": lambda: [sik(25, air=21, ground=34, ppm=4), sik(77, air=14, ground=27, ppm=-6),
+                            sik(42, 45, air=17, ground=25, ppm=9)],
+    },
+    {
+        "id": "drop", "title": "A link drops out and returns", "centre": 433920000, "open": 33,
+        "about": "One of two telemetry radios stops at 40 seconds and comes back at 58 seconds.",
+        "sources": lambda: [sik(103, air=18, ground=31, ppm=-3), sik(61, 0, 40, air=20, ground=29, ppm=7),
+                            sik(61, 58, air=20, ground=29, ppm=7)],
+    },
+    {
+        "id": "eight", "title": "Eight radios of the same type", "centre": 433920000, "open": 60,
+        "about": "Identical telemetry radios are switched on one at a time, about 8 seconds apart, until eight are running.",
+        "sources": lambda: [sik(n, s, air=a, ground=g, ppm=p) for n, s, a, g, p in (
+            (25, 0, 22, 33, 5), (310, 0, 16, 28, -8), (142, 9, 19, 30, 2), (77, 18, 13, 24, -4),
+            (418, 26, 21, 31, 11), (5, 35, 15, 27, -11), (233, 44, 24, 34, 7), (61, 53, 17, 26, -2))],
+    },
+    {
+        "id": "rc", "title": "A control link on the telemetry band", "centre": 866500000, "open": 36,
+        "about": "Two teams have telemetry at 865 to 868 MHz. An ExpressLRS control link, which the event rules do not allow here, runs from 42 to 70 seconds.",
+        "sources": lambda: [sik(25, air=20, ground=33, band=HIGH), sik(12, air=14, ground=29, band=HIGH, ppm=5),
+                            ElrsLink(3, 100, 42, 70, ground_db=31, air_db=17)],
+    },
+    {
+        "id": "noise", "title": "The band turns noisy", "centre": 433920000, "open": 33,
+        "about": "Two telemetry links are running when something raises the noise by 18 dB, from 40 to 60 seconds.",
+        "sources": lambda: [sik(103, air=16, ground=35, ppm=-3), sik(42, air=13, ground=26, ppm=6), NoiseBurst(40, 60, 18)],
+    },
+    {
+        "id": "quiet", "title": "A quiet field", "centre": 433920000, "open": 20,
+        "about": "No links at all. Someone presses a car key at 27 and 63 seconds.",
+        "sources": lambda: [KeyFob(433970000, [27, 63])],
+    },
+]
+SECONDS = 90
+
+
+def run(job):
+    folder, index = job
+    s = SCENARIOS[index]
+    began = time.time()
+    scene = Scene(s["centre"], s["sources"](), SECONDS, RATE, seed=100 + index)
+    path = os.path.join(folder, s["id"])
+    history = History(path, 512 / RATE)
+    monitor = Monitor(s["centre"], RATE, history)
+    for raw in scene.blocks():
+        monitor.feed(raw)
+    about = {k: s[k] for k in ("id", "title", "about", "centre", "open")}
+    about.update({"span": RATE, "bins": 256, "seconds": SECONDS, "start": "2027-06-29T10:00:00Z", "simulated": True})
+    data = write(path, monitor, about, history.close())
+    result = score(scene, monitor)
+    print("%-6s %5.0f s  links %d of %d, extra %d, alert delays %s" % (
+        s["id"], time.time() - began, result["found"], result["real"], result["extra"], result["delays"]), flush=True)
+    return dict(about, **result)
+
+
+def score(scene, monitor):
+    """Compare what was found with what was really on the air."""
+    real = {}
+    for i, link in enumerate(scene.links):
+        if isinstance(link, KeyFob):
+            continue
+        real.setdefault((link.kind, getattr(link, "net_id", getattr(link, "uid", 0))), []).append(i)
+    truth = [p for p in scene.packets if abs(p[2] - scene.centre) < scene.rate * 0.47]
+    owner = {}
+    at = 0
+    for p in sorted(monitor.packets, key=lambda p: p.start):
+        while at < len(truth) and truth[at][0] < p.start - 0.001:
+            at += 1
+        if p.link:
+            for q in truth[at:at + 6]:
+                if abs(q[0] - p.start) < 0.0008 and abs(q[2] - p.frequency) < 40000:
+                    counts = owner.setdefault(p.link, {})
+                    counts[q[4]] = counts.get(q[4], 0) + 1
+                    break
+    best = {n: max(c, key=c.get) for n, c in owner.items()}
+    delays, found, used = [], 0, set()
+    for parts in real.values():
+        mine = sorted(n for n, i in best.items() if i in parts)
+        if mine:
+            found += 1
+            used.add(mine[0])
+        for i in parts:
+            begun = next((q[0] for q in truth if q[4] == i), None)
+            heard = [e["raised"] for e in monitor.events
+                     if e["kind"] in ("present", "started", "resumed") and e["link"] in mine and e["raised"] >= begun]
+            if heard and begun > 5:
+                delays.append(round(min(heard) - begun, 2))
+    extra = [x.number for x in monitor.tracker.links if x.number not in used]
+    return {"real": len(real), "found": found, "extra": len(extra), "delays": delays}
+
+
+def main(folder, wanted):
+    jobs = [(folder, i) for i, s in enumerate(SCENARIOS) if not wanted or s["id"] in wanted]
+    with Pool(min(4, os.cpu_count() or 1)) as pool:
+        results = pool.map(run, jobs, chunksize=1)
+    with open(os.path.join(folder, "index.json"), "w") as f:
+        json.dump(results, f, indent=1)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1], sys.argv[2:])
