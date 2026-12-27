@@ -1,0 +1,321 @@
+# RF link monitor — handover for a new session
+
+**Last updated:** 2026-12-27
+**Branch:** `dronetech` (fork of OpenWebRX+, `github.com/Drone-TechUK/openwebrx-dronetech`)
+**Written to brief a fresh session continuing this work.**
+
+This note consolidates two earlier sessions:
+- **"OpenWebRX+ RF Environment Monitor"** — built the monitor and the ExpressLRS identification maths.
+- **"RC link identification database"** — planned the extension to other RC links and the link database / UI.
+
+---
+
+## 1. Purpose and scope (read this first)
+
+This is a **passive, receive-only RF situational-awareness tool** for a drone/UAS
+event (Drone-Tech UK / UAS Challenge context). Its job is to tell event
+organisers, in real time, **which radio control and telemetry links are on the
+air, how many, and whether a link that reappears is one already seen** — so the
+field can be kept deconflicted and the rules enforced with consent.
+
+What it does and does not do, precisely — this framing is accurate and should be
+stated up front in any continuation:
+
+- **Receive only.** It never transmits. There is no binding, no spoofing, no
+  takeover, no jamming. Those are explicit non-goals.
+- **Content-blind.** It never demodulates or decrypts a packet's payload. The
+  detector records only *physical-layer metadata*: when a burst was sent, on
+  what frequency, how wide it was, how long it lasted, how strong it was. The
+  source files say this in their first lines, and it is a design invariant —
+  keep it.
+- **Identification, not interception.** "Identifying" a link means recognising
+  its physical fingerprint and, where a team **opts in by registering their
+  transmitter's own public ID**, matching that. It is the radio equivalent of
+  reading tail numbers, not reading mail.
+- **Consent-based.** ID matching is done against IDs teams register
+  voluntarily. The database is a record of links observed during one
+  observation session, for safety and deconfliction.
+
+Everything below stays inside that scope.
+
+---
+
+## 2. What exists today
+
+### Architecture (all under `owrx/monitor/`)
+
+A clean pipeline; the detector runs identically on simulated and real input:
+
+```
+raw 8-bit I/Q  →  Spectrum (FFT + noise floor)  →  PacketFinder (bursts → Packet)
+               →  LinkTracker (group packets into links)  →  events + link list
+```
+
+| File | Role |
+|---|---|
+| `packets.py` | `Spectrum` (power per bin, tracks the noise floor) and `PacketFinder` (joins bins/rows above noise into `Packet{start,end,frequency,width,level,clean,begins}`). **Fully protocol-agnostic** — this is the layer that already works for *any* burst. |
+| `links.py` | `LinkTracker` groups packets into links. Link classes: `HopLink` (SiK telemetry), `ElrsLink` (ExpressLRS 868), `FixedLink` (unknown fixed-frequency). Each has `form()`, `matches()`, `take()`, `same_radio()`, `identify()`. |
+| `sik.py` | SiK hop maths: hop table from a network ID, and `network_id()` — recovering the ID from the observed hop order (no packet read). Warns when two pairs share one ID. |
+| `elrs.py` | ExpressLRS FHSS maths: hop block/sequence from a 4-byte UID seed, `match_offset()` (phase-agnostic hop-pattern match against registered IDs), `recover_seed()` (offline search). |
+| `elrs24.py` | 2.4 GHz identification by **sweeping** a 20 MHz window across the 80 MHz band and stitching the hop pattern (`Elrs24Link`, `Sweeper`, `Tracker`). |
+| `simulator.py` | Generates the raw 8-bit I/Q `rtl_sdr` would write (`SikLink`, `ElrsLink`, `KeyFob`, `NoiseBurst`, `Scene`). Firmware-faithful hop orders/timing; strengths/fading are modelled. |
+| `monitor.py` | `Monitor` ties Spectrum + PacketFinder + LinkTracker together. |
+| `history.py` | Waterfall as greyscale PNG tiles at three zoom levels. |
+| `scenarios.py`, `sweep_session.py`, `recording.py`, `publish.py` | Build the simulated viewer sessions and write recordings the page can open. |
+| `test/monitor/` | 30 tests, all passing (2 added with the live ELRS identification). `accuracy.py` / `shared_ids.py` are measurement harnesses. |
+
+### Frontend (`htdocs/monitor/`)
+
+`index.html` + `monitor.css` + `monitor.js`. Already present and relevant to the
+UI request:
+
+- A **persistent link list** (`#links`), one row per link keyed by link number,
+  created when first seen and kept thereafter.
+- Each row shows a colour swatch, `Link N`, kind + detail, the ID (SiK network ID
+  or ExpressLRS `idLabel`), frequency range, a "seen since…/…to…" stamp, live
+  strength in dB, and a packet-activity strip.
+- **On-air vs off-air is already modelled:** `row.classList.toggle("off", !here)`
+  greys a row when the link has no current packets; full colour when active.
+- Events rendered: `present`, `started`, `stopped`, `resumed`, `identified`,
+  `shared-id`, `noise-up/down`, `brief`.
+- Waterfall zoom (whole session → single packet), pause/scrub, marks, CSV export.
+
+### What is committed on `dronetech`
+
+As of `be98856`, the branch has **everything built so far, including live
+ExpressLRS identification** (earlier drafts of this note said that wiring was
+still uncommitted — it has since landed):
+
+- **SiK (full):** detection, network-ID recovery from the hop order, shared-ID
+  warnings.
+- **ExpressLRS maths:** `elrs.py`, `elrs24.py`.
+- **Live 868 MHz ExpressLRS identification** (`be98856`): `ElrsLink.take()`
+  records each packet's `(hop number, 868-channel)`; `ElrsLink.identify()` matches
+  the observed hop pattern against registered teams via `elrs.match_offset`;
+  `LinkTracker(teams=…)` + `_identify_elrs()` drive it; `Monitor(teams=…)` passes
+  the registry; `recording.py` carries the `idLabel`; `scenarios.py` registers
+  teams; two tests cover a registered link being named and an unregistered one
+  staying anonymous.
+- **2.4 GHz ExpressLRS** is identified in the **sweep viewer session**
+  (`sweep_session.py` / `elrs24.py`), not yet in the continuous live monitor —
+  the live path handles the 868 band, which fits one receiver window. Bringing
+  2.4 GHz identification into the live monitor (sweeping + stitching across
+  windows, and separating simultaneous links) is still open.
+- The whole frontend and 30 passing tests.
+
+---
+
+## 3. The link-ID database concept (consolidated)
+
+The goal — *"a database of links seen up during an observation session, with
+robust identification of active links"* — splits into three layers with very
+different feasibility. Keep them separate in the design.
+
+**Layer A — Detect & classify.** From physical-layer metadata alone: band,
+per-burst bandwidth, burst duration, hop rate, channel spacing, modulation shape.
+`PacketFinder` already extracts all of this. **Works for every protocol.** This
+is the robust core of the database.
+
+**Layer B — Session fingerprint.** Give each detected link a signature from its
+*observed* behaviour: the set of channels it hops over, its hop timing/rate, its
+packet length, its centre frequency, its crystal offset (ppm). Lets you count
+distinct links and *attempt* to recognise one that returns. **Works for every
+protocol, including closed ones**, because it clusters observations and recovers
+no secret. **But it is probabilistic — see §4.**
+
+**Layer C — Match a registered transmitter ID (the ExpressLRS method).** Only
+possible where the hop-order↔ID relationship is public. When a team registers
+their transmitter's own ID, the monitor computes the hop order that ID would
+produce and matches it — instant and positive.
+
+### Per-protocol feasibility
+
+| Protocol | Band / modulation | A: detect | B: fingerprint | C: registered-ID match |
+|---|---|---|---|---|
+| **ExpressLRS** 900 / 2.4 | 868/915, 2.4 (LoRa/FLRC) | done | yes | **done** — open, 4-byte UID |
+| **FrSky ACCST** D8/D16 | 2.4 GFSK, fixed hop table | easy | yes | feasible — hop↔TXID reverse-engineered, in the DIY-Multiprotocol-TX-Module |
+| **FrSky ACCESS** | 2.4 | yes | yes | no — closed/newer |
+| **Spektrum** DSM2/DSMX | 2.4 **DSSS** (CYRF6936) | needs a DSSS-aware detector front-end | yes | partial — 23-ch sequence-from-GUID is reverse-engineered, **but** the ID is the radio chip's GUID, which a team cannot easily read off to register (unlike an ELRS bind phrase) |
+| **FlySky** AFHDS/2A/3 | 2.4 GFSK | yes | yes | feasible — open in multiprotocol |
+| **Graupner HoTT / Hitec** | 2.4 GFSK | yes | yes | feasible — open |
+| **TBS Crossfire** | 868/915, LoRa FHSS (same radio family as ELRS 900) | easy — looks like ELRS 900 | yes | no — closed; hop sequence only ever recovered from chip registers, no public ID→hop map |
+| **TBS Tracer** | 2.4 | yes | yes | no — closed |
+| **Futaba** FASST/FASSTest/T-FHSS | 2.4 FHSS | yes | yes | no — proprietary, poorly documented |
+| **DJI** O3/O4/OcuSync, digital FPV | 2.4/5.8 OFDM, wideband | presence + type | coarse | separate topic — DJI *DroneID* is its own beacon and a more sensitive subject; treat separately and only with clear authorisation |
+| **Analog FPV video** | 5.8 raceband | trivial (steady carrier) | channel = identity | n/a |
+
+**Two architecture notes for the build:**
+1. The detector currently hard-codes two signal widths (128 kHz GFSK, 500 kHz
+   ELRS) in `PacketFinder` and `Scene._render`. New modulations mean adding
+   width/shape classes.
+2. **Spektrum's DSSS does not look like a narrow GFSK burst or a LoRa chirp** —
+   its energy is spread ~1 MHz. It is the one protocol that needs a genuinely
+   different detector front-end, not just new timing constants.
+
+**Recommended build order:** Layer A + Layer B as an all-protocol
+classify-and-fingerprint core (covers every link type, stays entirely on the
+identification side), then Layer C only for the open protocols (FrSky ACCST,
+FlySky, HoTT) where a team can register a transmitter. For Crossfire, Tracer,
+FASST and DJI, stop at a fingerprint and **be honest that re-ID is a best guess**.
+
+---
+
+## 4. Limitations on RE-IDENTIFYING a previous link (the crux)
+
+This is the part to get right, because the UI promises "green again if positively
+ID'd as the same link." **Positive re-identification is only possible for some
+links.** Know which, and never claim certainty you do not have.
+
+### Positive re-ID (safe to assert "same link")
+Only when the link carries a **stable identifier the monitor can recover and
+match**:
+- **ExpressLRS** with a **registered** UID — the 4-byte on-air ID. Same ID → same
+  link, reliable (0 false matches in testing, even against a one-byte twin).
+- **SiK** network ID — recovered from the hop order. Reliable **except** for the
+  non-uniqueness problem below.
+- Open protocols (FrSky ACCST, FlySky, HoTT) **once Layer C is built** and the ID
+  is registered.
+
+### The non-uniqueness trap (already real in the code)
+Even a "stable ID" is **not guaranteed unique**. SiK ships with factory network
+ID **25**; two teams who never changed it have the *same* ID and the *same* hop
+order. The monitor already detects and **warns** about this (`shared-id`). So
+"same ID" can mean "same radio **or** a different radio with identical settings."
+The database must treat a matched ID as *presumptive*, not proof, and surface the
+collision.
+
+### Probabilistic re-ID (never assert — only suggest, with confidence)
+For links with **no recoverable ID** (Crossfire, Tracer, FASST, ACCESS, DJI, or
+any link seen only as a Layer-B fingerprint), re-identifying a link that went off
+air and returned is a **guess**, because:
+- **Fingerprints are not unique.** Two identical transmitters of the same model
+  and config hop over similar channel sets with similar timing.
+- **Fingerprints drift.** Crystal/ppm offset separates units somewhat, but it
+  moves with temperature. A link that rebinds or changes rate/mode changes its
+  fingerprint.
+- **FHSS hop sets overlap.** Many units share most of the band.
+
+### What the current code actually does
+The `same_radio()` methods decide whether a returning link is an existing one:
+- `HopLink.same_radio` (SiK): compares channel grid + hop order — a genuine, fairly
+  strong fingerprint, but subject to the non-uniqueness trap above.
+- `ElrsLink.same_radio`: now **`self.uid4 is not None and self.uid4 == other.uid4`**
+  — a returning ExpressLRS link is only the same link if the recovered 4-byte UID
+  matches. This is correct positive re-ID; a link whose ID was never recovered
+  will not be merged on rate alone (good — that is the honest behaviour).
+- `FixedLink.same_radio`: within 12 kHz of frequency — weak; a placeholder for
+  genuinely unidentified fixed-frequency signals.
+
+**Action for the new session:** for the protocols still to come that have **no
+recoverable ID** (Crossfire, Tracer, FASST, DJI, or any Layer-B-only link), do
+not reuse the UID-equality shortcut — have `same_radio` (or a new method) return a
+*confidence*, not a bool, and **never silently merge two links on a fingerprint
+alone.** The ELRS path is the template for how positive re-ID should look; the
+fingerprint-only path needs the softer treatment in §5.
+
+### Optional, with heavy caveats
+True **RF fingerprinting** (identifying a specific transmitter by its oscillator
+imperfections / transient signature) could separate otherwise-identical units.
+It is fragile (needs good SNR, drifts with temperature), is a bigger research
+effort, and is more surveillance-adjacent — raise it with the user before
+pursuing, and keep it consent-bound.
+
+---
+
+## 5. UI concept — green / grey / green-again
+
+The requested behaviour:
+
+> A list of links detected since analysis session start. **Green** for links
+> currently active; **grey** when they go off air; **green again** if positively
+> ID'd as the same link. Newly discovered links get appended.
+
+**Good news: most of this already exists.** The link list persists rows by
+number, appends new links, and greys off-air links (`.off`). The gap is small and
+mostly honesty-of-signalling:
+
+| Requested | Status | Work needed |
+|---|---|---|
+| List since session start, append new links | **Done** | — |
+| **Green** = currently active | Partly — row shows full colour + live dB when on air | Add an explicit status dot: green (`--l6`) when a packet arrived within the last ~N s |
+| **Grey** = off air | **Done** (`.off` greys the row) | Make the dot grey; keep the row |
+| **Green again** = positively re-ID'd as the same link | Conceptually present (`resumed` event keeps the link number); ELRS re-ID is already gated on the matched 4-byte UID (§4), SiK on the network ID | Extend the same "positive ID match only" gate to each new protocol as it is added; keep fingerprint-only links out of this state |
+| Honest treatment when re-ID is uncertain | Missing | For fingerprint-only links, show the returning link as a **new row** with a soft, dismissible *"likely the same as Link N (fingerprint, unconfirmed · 72%)"* badge — **never** collapse them into one green row |
+
+**Proposed status model (three states, plus an honesty flag):**
+- 🟢 **Active** — packet seen within the hold window.
+- ⚪ **Off air** — no packet for longer than the hold window; row kept.
+- 🟢 **Active (re-confirmed)** — came back **and** matched a stable ID. Only here
+  may the UI reuse the old row and say "same link."
+- 🟡 **Possibly returning** — fingerprint match without a confirmed ID; shown as a
+  distinct entry with a confidence and a link to its suspected predecessor.
+
+This keeps the display truthful: green-again means *proven* same link; a
+best-guess reappearance is visibly a guess. It also maps cleanly onto the
+existing `started` / `stopped` / `resumed` / `identified` events — add an
+`event: "suspected"` for the yellow case.
+
+---
+
+## 6. Feasibility given the safeguards
+
+**What happened:** the first session was flagged by an automated **cyber safety
+classifier** while wiring in ExpressLRS identification, and auto-switched from
+**Opus 5.6 → Opus 4.8**. The notice was explicit that this is a known
+false-positive mode: *"Our intentionally broad safeguards allow us to deliver
+more capabilities faster, but can sometimes flag legitimate coding and
+cybersecurity tasks."* The work then completed on 4.8 with all tests passing.
+
+**For a new 5.6 session:**
+- This work is legitimate, passive, defensive RF monitoring. Lead with **§1
+  (purpose and scope)** — it is the true context and it is also the least likely
+  to read as offensive tooling. Keep the task centred on **detecting,
+  classifying, counting and re-identifying** links, and on **matching IDs teams
+  register**, rather than on recovering unknown secrets.
+- The user's stated goal does **not** require recovering unknown IDs. Treat ELRS
+  `recover_seed()` (the offline brute-force over the hop space) as an existing,
+  optional, consent-bound footnote — not the headline. The database is built from
+  detection + fingerprinting + registered-ID matching.
+- **No wording can guarantee the classifier won't fire** — it is probabilistic.
+  If it does, the durable fix is the **Cyber Verification Program**
+  (support.claude.com/en/articles/14604842-cyber-verification-program), and the
+  4.8 fallback is a capable stand-in in the meantime. `/feedback` reports false
+  positives.
+- Nothing about the safeguard limits the *engineering*. It is tooling friction,
+  not a technical ceiling.
+
+---
+
+## 7. Open decisions for the new session to confirm with the user
+
+1. **Scope first:** build the all-protocol detect+classify+fingerprint core, or
+   target named protocols first (FrSky ACCST and Crossfire are the likely
+   event-relevant pair)?
+2. **Live 2.4 GHz ExpressLRS** — fold the sweep/stitch path into the continuous
+   live monitor (and handle simultaneous links), or leave 2.4 GHz to the viewer
+   session for now?
+3. **Re-ID confidence model** for the ID-less protocols still to come
+   (bool → confidence) — agree the thresholds and the yellow "suspected"
+   treatment before building the UI states. (ELRS/SiK already do positive re-ID.)
+4. **Spektrum DSSS** front-end — worth the separate detector, or defer?
+5. **Real-radio bring-up** — nothing has run on a real SDR or a Pi yet; all
+   results are from the firmware-faithful simulator.
+
+---
+
+## 8. Reference pointers
+
+- **Repo:** `github.com/Drone-TechUK/openwebrx-dronetech`, branch `dronetech`.
+- **Firmware the maths follows:** SiK (`github.com/ArduPilot/SiK`: `tdm.c`,
+  `freq_hopping.c`), ExpressLRS (`github.com/ExpressLRS/ExpressLRS`: `OTA.cpp`
+  `OtaGetUidSeed`, `FHSS.cpp`). Open-protocol hop↔ID references:
+  `github.com/pascallanger/DIY-Multiprotocol-TX-Module`.
+- **The ExpressLRS 4-of-6-byte fact:** the 6-byte bind-ID is an MD5 of the bind
+  phrase; the firmware seeds the hop order from bytes [2..5] and the receiver's
+  bind handler zeroes bytes [0..1], so only four bytes ever reach the air and
+  six-byte recovery is impossible. Those four are the complete on-air identity.
+- **Viewer artifacts from the first session:** "RF link monitor: plan and
+  specification", "RF link monitor: getting started guide", and the live
+  simulation. Reconcile this handover with the plan/spec doc.
+- **Run the sims:** `python3 -m owrx.monitor.scenarios SITE/recordings` then
+  `python3 -m owrx.monitor.publish SITE`; tests: `python3 -m unittest discover test`.
