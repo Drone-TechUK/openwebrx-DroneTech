@@ -6,6 +6,7 @@ packet times follow the open firmware of each radio:
 
   SiK         github.com/ArduPilot/SiK (tdm.c, freq_hopping.c, main.c)
   ExpressLRS  github.com/ExpressLRS/ExpressLRS (common.cpp, FHSS.cpp)
+  mLRS        github.com/olliw42/mLRS (fhss.cpp, setup.h, sx-drivers)
 
 Signal strengths, fading and message sizes are assumptions, not measurements.
 """
@@ -13,48 +14,60 @@ Signal strengths, fading and message sizes are assumptions, not measurements.
 import numpy as np
 
 from owrx.linkmonitor import elrs as sik_elrs
-from owrx.linkmonitor import sik
+from owrx.linkmonitor import mlrs, sik
 
 class SikLink:
     """A pair of SiK telemetry radios: an aircraft end and a ground end."""
 
     kind = "SiK telemetry"
-    width = 128000
 
     def __init__(self, net_id, band, start=0.0, stop=1e9, air_db=25.0, ground_db=35.0,
-                 air_rate=900, ground_rate=60, duty=100, ppm=0.0, crystals=(0.0, 0.0)):
-        self.net_id, self.band, self.start, self.stop = net_id, band, start, stop
+                 air_rate=900, ground_rate=60, duty=100, ppm=0.0, crystals=(0.0, 0.0), clocks=(0.0, 0.0),
+                 speed=64, ecc=False, longest=131, spacing=None):
+        self.net_id, self.plan, self.start, self.stop = net_id, sik.Plan(*(tuple(band) + (sik.CHANNELS,))[:3]), start, stop
         self.levels = (air_db, ground_db)
         self.rates = (air_rate, ground_rate)
         self.duty, self.ppm = duty, ppm
         # parts in a million by which each end is off frequency
         self.crystals = crystals
+        # the share by which each end's timer runs slow. It is a cheap oscillator: 0.01 is not unusual
+        self.clocks = clocks
+        self.speed, self.ecc, self.longest, self.spacing = speed, ecc, longest, spacing
+        self.deviation = sik.DEVIATION[speed]
+        self.width = 2 * self.deviation + speed * 1000
+        # as the packet finder sees it, down to a tenth of the peak
+        self.seems = sum(sik.WIDTHS[speed]) / 2
 
     def packets(self, end, rng):
-        window, silence, byte = sik.timing()
-        channels = sik.channels(self.net_id, *self.band)
-        clock = 1 + self.ppm * 1e-6
-        step = (window + silence) * clock
+        window, silence, byte = sik.timing(self.speed, self.ecc, self.longest)
+        # what the firmware allows for a byte is more than it takes
+        real = 0.008 / self.speed * (2 if self.ecc else 1)
+        largest = 118 if self.ecc else 250
+        channels = sik.channels(self.net_id, self.plan, self.spacing)
+        hops = len(channels)
+        spans = [(window + silence) * (1 + c + self.ppm * 1e-6) for c in self.clocks]
         queue, average = [0.0, 0.0], [0.0, 0.0]
-        out, t, n = [], self.start + rng.uniform(0, step), rng.integers(10)
+        out, t, n = [], self.start + rng.uniform(0, spans[0]), int(rng.integers(hops))
         while t < min(end, self.stop):
             own = n % 2
-            turn_end, now, yielded = t + window * clock, t + 0.0008, False
+            step = spans[own]
+            turn_end, now, yielded = t + step - silence, t + 0.0005 + rng.uniform(0, 0.0004), False
             sent = [0.0, 0.0]
             waiting = [self.duty < 100 and average[i] >= self.duty for i in (0, 1)]
             for i in (0, 1):
                 queue[i] = min(queue[i] + self.rates[i] * step * rng.uniform(0.6, 1.4), 2000)
             sender = own
             while not waiting[sender]:
-                size = min(queue[sender], 249, (turn_end - now) / byte - 17)
+                size = min(queue[sender], largest, (turn_end - now) / byte - 17)
                 if size < 12:
                     if sender != own or yielded:
                         break
                     size, yielded = 0, True
-                length = (17 + size) * byte
+                # preamble, sync, header, length and checksum, then the data with its two-byte trailer
+                length = 0.008 / self.speed * 15 + (2 + size) * real
                 if now + length > turn_end:
                     break
-                out.append((now, length, channels[n % 10] * (1 + self.crystals[sender] * 1e-6), self.levels[sender], sender))
+                out.append((now, length, channels[n % hops] * (1 + self.crystals[sender] * 1e-6), self.levels[sender], sender))
                 queue[sender] -= size
                 sent[sender] += length
                 now += length + rng.uniform(0.0015, 0.004)
@@ -66,10 +79,18 @@ class SikLink:
         return out
 
     def waveform(self, count, rate, rng):
-        bits = rng.integers(0, 2, count * 64000 // rate + 3) * 2.0 - 1
-        shape = bits[(np.arange(count) * (64000 / rate)).astype(np.int64)]
-        smooth = np.convolve(shape, np.ones(19) / 19, "same")
-        return np.exp(2j * np.pi * np.cumsum(smooth) * 32000 / rate)
+        return gfsk(count, rate, rng, self.speed * 1000, self.deviation)
+
+
+def gfsk(count, rate, rng, bits, deviation):
+    """Frequency-shift keying with a Gaussian filter of bandwidth-time product 0.5, as the usual chips do it."""
+    samples = rate / bits
+    data = rng.integers(0, 2, int(count / samples) + 3) * 2.0 - 1
+    shape = data[(np.arange(count) / samples).astype(np.int64)]
+    spread = 0.265 * samples
+    reach = np.arange(-int(3 * spread) - 1, int(3 * spread) + 2)
+    bell = np.exp(-reach ** 2 / (2 * spread ** 2))
+    return np.exp(2j * np.pi * np.cumsum(np.convolve(shape, bell / bell.sum(), "same")[:count]) * deviation / rate)
 
 
 # ExpressLRS EU868: first channel frequency, spacing, channel count (lib/FHSS/FHSS.cpp)
@@ -165,6 +186,130 @@ class Elrs24Link:
         shape = bits[(np.arange(count) * (650000 / rate)).astype(np.int64)]
         blur = max(1, int(rate / 650000 / 2))
         return np.exp(2j * np.pi * np.cumsum(np.convolve(shape, np.ones(blur) / blur, "same")) * 162500 / rate)
+
+
+class MlrsLink:
+    """An mLRS link: a packet each way in every frame, on the channels its bind phrase gives."""
+
+    kind = "mLRS"
+    # LoRa spreading factors, from sx-drivers. The rest are frequency-shift keyed
+    FACTORS = {("868", "31 Hz"): 5, ("868", "19 Hz"): 6, ("433", "31 Hz"): 5, ("433", "19 Hz"): 6,
+               ("2.4", "50 Hz"): 5, ("2.4", "31 Hz"): 6, ("2.4", "19 Hz"): 7}
+
+    def __init__(self, phrase, band="2.4", mode="31 Hz", start=0.0, stop=1e9, ground_db=30.0, air_db=22.0, ppm=0.0,
+                 ortho=0, privacy=0):
+        self.uid4, self.band, self.start, self.stop, self.ppm = phrase, band, start, stop, ppm
+        self.mode = next(m for m in mlrs.MODES[band] if m[0] == mode)
+        self.levels = (air_db, ground_db)
+        self.width = self.mode[4]
+        self.channels = mlrs.channels(mlrs.seed(phrase, ortho, privacy), band, self.mode[3], ortho, mlrs.avoided(phrase) if band == "2.4" else 0)
+
+    def packets(self, end, rng):
+        name, frame, length, _, _ = self.mode
+        out, t, n = [], self.start + rng.uniform(0, frame), int(rng.integers(len(self.channels)))
+        frame *= 1 + self.ppm * 1e-6
+        while t < min(end, self.stop):
+            f = mlrs.BANDS[self.band][0][self.channels[n % len(self.channels)]] * (1 + self.ppm * 1e-6)
+            # the main loop starts the packet when it comes round to it
+            began = t + rng.uniform(0, 0.00015)
+            out.append((began, length, f, self.levels[1], 1))
+            out.append((began + length + mlrs.REPLY + rng.uniform(0, 0.0002), length, f, self.levels[0], 0))
+            t += frame
+            n += 1
+        return out
+
+    def waveform(self, count, rate, rng):
+        factor = self.FACTORS.get((self.band, self.mode[0]))
+        if factor:
+            return chirps(count, rate, rng, factor, self.width)
+        return gfsk(count, rate, rng, 650000, 162500) if self.mode[0].startswith("FLRC") else gfsk(count, rate, rng, 100000, 50000)
+
+
+class LoraModule:
+    """A pair of LoRa serial modules, or a tracker: one channel, and packets when there is something to say."""
+
+    kind = "LoRa radio"
+
+    def __init__(self, frequency, bandwidth=125e3, factor=9, size=50, gap=0.3, start=0.0, stop=1e9, levels=(24.0, 32.0), ppm=0.0):
+        self.frequency, self.width, self.factor, self.size, self.gap = frequency, bandwidth, factor, size, gap
+        self.start, self.stop, self.levels, self.ppm = start, stop, levels, ppm
+
+    def packets(self, end, rng):
+        symbol = 2 ** self.factor / self.width
+        out, t = [], self.start + rng.exponential(self.gap)
+        while t < min(end, self.stop):
+            data = rng.uniform(0.5, 1) * self.size
+            length = symbol * (12.25 + 8 + 5 * np.ceil(max(0.0, 8 * data - 4 * self.factor + 44) / (4 * self.factor)))
+            sender = int(rng.integers(2))
+            out.append((t, float(length), self.frequency * (1 + self.ppm * 1e-6), self.levels[sender], sender))
+            t += length + 0.02 + rng.exponential(self.gap)
+        return out
+
+    def waveform(self, count, rate, rng):
+        return chirps(count, rate, rng, self.factor, self.width)
+
+
+class XbeeLink:
+    """XBee modules at 2.4 GHz: short packets on one channel of the IEEE 802.15.4 standard, each answered."""
+
+    kind = "XBee or similar"
+    width = 2000000
+
+    def __init__(self, channel=15, rate=40, start=0.0, stop=1e9, levels=(22.0, 28.0)):
+        self.frequency, self.rate = 2405e6 + 5e6 * (channel - 11), rate
+        self.start, self.stop, self.levels = start, stop, levels
+
+    def packets(self, end, rng):
+        out, t = [], self.start + rng.exponential(1 / self.rate)
+        while t < min(end, self.stop):
+            # 32 microseconds a byte, up to 133 of them, then an acknowledgement
+            length = 32e-6 * int(rng.integers(30, 134))
+            sender = int(rng.integers(2))
+            out.append((t, length, self.frequency, self.levels[sender], sender))
+            out.append((t + length + 0.000192, 0.000352, self.frequency, self.levels[1 - sender], 1 - sender))
+            t += length + 0.0016 + rng.exponential(1 / self.rate)
+        return out
+
+    def waveform(self, count, rate, rng):
+        # its shaped offset QPSK is the same as minimum-shift keying at two million chips a second
+        chips = rng.integers(0, 2, int(count * 2e6 / rate) + 3) * 2.0 - 1
+        return np.exp(2j * np.pi * np.cumsum(chips[(np.arange(count) * (2e6 / rate)).astype(np.int64)]) * 500000 / rate)
+
+
+class DataRadio:
+    """A made-up data radio of a type the monitor does not support: packets of any length, on channels that repeat."""
+
+    kind = "Unknown"
+
+    def __init__(self, channels, bits, deviation, stay=0.05, lengths=(0.003, 0.02), gap=0.012, start=0.0, stop=1e9, levels=(24.0, 30.0)):
+        self.channels, self.bits, self.deviation, self.stay = channels, bits, deviation, stay
+        self.lengths, self.gap, self.start, self.stop, self.levels = lengths, gap, start, stop, levels
+        self.width = 2 * deviation + bits
+
+    def packets(self, end, rng):
+        out, t = [], self.start + rng.uniform(0, self.stay)
+        while t < min(end, self.stop):
+            hop, into = divmod(t - self.start, self.stay)
+            length, sender = float(rng.uniform(*self.lengths)), int(rng.integers(2))
+            if len(self.channels) > 1 and into + length > self.stay:
+                t = self.start + (hop + 1) * self.stay + 0.001
+                continue
+            out.append((t, length, self.channels[int(hop) % len(self.channels)], self.levels[sender], sender))
+            t += length + 0.001 + rng.exponential(self.gap)
+        return out
+
+    def waveform(self, count, rate, rng):
+        return gfsk(count, rate, rng, self.bits, self.deviation)
+
+
+class SteadySignal(DataRadio):
+    """A transmitter that never stops, as analogue video or a stuck radio would."""
+
+    def __init__(self, frequency, bits=50000, deviation=40000, start=0.0, stop=1e9, level=24.0):
+        super().__init__([frequency], bits, deviation, start=start, stop=stop, levels=(level, level))
+
+    def packets(self, end, rng):
+        return [(float(t), 0.25, self.channels[0], self.levels[0], 1) for t in np.arange(self.start, min(end, self.stop) - 0.25, 0.25)]
 
 
 class WiFi:

@@ -8,7 +8,10 @@ columns are ignored. `example-teams.csv` shows the format.
 
 - ExpressLRS: the last four numbers of the UID, as the radio's web page shows them.
   All six numbers will do too. The firmware release is not needed.
-- SiK: the Net ID.
+- SiK: the Net ID. If the radios do not hop over the usual 10 channels of the whole band,
+  add the columns lowest and highest, in kHz, and channels.
+- mLRS: the bind phrase, six characters. Unlike the other IDs it lets anyone join the
+  link, so guard it. The monitor never shows it.
 - Any other radio, or a radio whose ID is not known yet: leave the ID empty. The
   row is kept as a reminder, and the monitor cannot name that radio.
 
@@ -23,10 +26,10 @@ import io
 import re
 import sys
 
-from owrx.linkmonitor import elrs, sik
+from owrx.linkmonitor import elrs, mlrs, sik
 
-EXPRESSLRS, SIK = "ExpressLRS", "SiK"
 COLUMNS = ("team", "radio", "id")
+PLAN = ("lowest", "highest", "channels")
 
 
 class ListError(ValueError):
@@ -38,14 +41,15 @@ class ListError(ValueError):
 
 
 def load(path):
-    """The registered radios in a list, as (team, ID) pairs for `Monitor(teams=...)`."""
+    """The registered radios in a list, for `Monitor(teams=...)`."""
     return read(path)[0]
 
 
 def read(path):
     """(registered radios, rows without an ID). Raises ListError if anything is wrong.
 
-    A radio is (team, ID): four numbers for ExpressLRS, one for a SiK network.
+    A radio is (team, ID): four numbers for ExpressLRS, one for a SiK network, a bind
+    phrase for mLRS. A SiK radio with channels of its own is (team, ID, `sik.Plan`).
     A row without an ID is (line, team, radio).
     """
     with open(path, "rb") as f:
@@ -64,6 +68,7 @@ def parse(text):
     if missing:
         raise ListError(["The first line must name the columns team, radio and id, once each. Check: " + ", ".join(missing) + "."])
     where = [header.index(name) for name in COLUMNS]
+    plan_at = [header.index(name) if name in header else None for name in PLAN]
     entries, waiting, problems, spelling = [], [], [], {}
     for row in lines:
         line = lines.line_num
@@ -79,14 +84,16 @@ def parse(text):
             waiting.append((line, team, radio))
             continue
         try:
-            entries.append((line, team, _identity(radio, given)))
+            uid = _identity(radio, given)
+            plan = _plan([row[i].strip() if i is not None and i < len(row) else "" for i in plan_at]) if isinstance(uid, int) else None
+            entries.append((line, team, uid, plan))
         except ValueError as e:
             problems.append("Line %d, %s: %s" % (line, team, e))
     problems += _clashes(entries)
     if problems:
         raise ListError(problems)
     # a spare radio may be set to the same ID as the one it replaces
-    return list(dict.fromkeys((team, uid) for _, team, uid in entries)), waiting
+    return list(dict.fromkeys((team, uid, plan) if plan else (team, uid) for _, team, uid, plan in entries)), waiting
 
 
 def _delimiter(text):
@@ -96,13 +103,36 @@ def _delimiter(text):
 
 def _identity(radio, given):
     words = re.findall(r"[a-z0-9]+", radio.lower())
-    is_elrs, is_sik = "expresslrs" in words or "elrs" in words, "sik" in words
-    if is_elrs == is_sik:
-        raise ValueError('radio "%s" must be ExpressLRS or SiK to have an ID. For any other radio, leave the ID empty.' % radio)
+    kinds = [kind for kind, names in (("elrs", ("expresslrs", "elrs")), ("sik", ("sik",)), ("mlrs", ("mlrs",))) if set(names) & set(words)]
+    if len(kinds) != 1:
+        raise ValueError('radio "%s" must be ExpressLRS, SiK or mLRS to have an ID. For any other radio, leave the ID empty.' % radio)
+    if kinds[0] == "mlrs":
+        return _phrase(given)
     if re.search(r"[^\d\s.,:;/-]", given):
         raise ValueError('ID "%s" must be made of ordinary numbers only.' % given)
     numbers = [int(n) for n in re.findall(r"\d+", given)]
-    return _uid(given, numbers) if is_elrs else _network(given, numbers)
+    return _uid(given, numbers) if kinds[0] == "elrs" else _network(given, numbers)
+
+
+def _phrase(given):
+    phrase = given.lower()
+    if not mlrs.is_phrase(phrase):
+        raise ValueError("an mLRS bind phrase has six characters: letters, digits, or any of _ # - and the full stop.")
+    return phrase
+
+
+def _plan(given):
+    """The channels a SiK radio hops over, if they are not the usual ones."""
+    if not any(given):
+        return None
+    try:
+        low, high, count = (int(float(x)) for x in given)
+    except ValueError:
+        raise ValueError("fill in all of lowest, highest and channels with numbers, or none of them.")
+    if not 2 <= count <= 50 or not low < high or not any(a <= low and high <= b for a, b in ((414000, 460000), (849000, 935000))):
+        raise ValueError("lowest and highest must be in kHz, such as 865000 and 868000, and channels from 2 to 50.")
+    plan = sik.Plan(low * 1000, high * 1000, count)
+    return None if plan in sik.PLANS else plan
 
 
 def _uid(given, numbers):
@@ -127,22 +157,29 @@ def _network(given, numbers):
     return numbers[0]
 
 
-def describe(uid):
-    return "Net ID %d" % uid if isinstance(uid, int) else "ExpressLRS ID " + ", ".join(map(str, uid))
+def describe(uid, plan=None):
+    if isinstance(uid, str):
+        return "mLRS bind phrase (hidden)"
+    if isinstance(uid, int):
+        return "Net ID %d" % uid + (", %d to %d kHz in %d channels" % (plan.low // 1000, plan.high // 1000, plan.channels) if plan else "")
+    return "ExpressLRS ID " + ", ".join(map(str, uid))
+
+
+def _alike(a, b):
+    return mlrs.alike(a, b) if isinstance(a, str) else not isinstance(a, int) and elrs.alike(a, b)
 
 
 def _clashes(entries):
     problems = []
-    for i, (line, team, uid) in enumerate(entries):
-        for other_line, other, theirs in entries[:i]:
-            if other == team or isinstance(uid, int) != isinstance(theirs, int):
+    for i, (line, team, uid, _) in enumerate(entries):
+        for other_line, other, theirs, _ in entries[:i]:
+            if other == team or type(uid) is not type(theirs):
                 continue
             pair = "Lines %d and %d: %s and %s" % (other_line, line, other, team)
             if uid == theirs:
-                problems.append("%s have the same %s. One of them must change it." % (pair, describe(uid)))
-            elif not isinstance(uid, int) and elrs.alike(uid, theirs):
-                problems.append("%s have ExpressLRS IDs too alike to tell apart (%s and %s). One of them must change it." % (
-                    pair, ", ".join(map(str, theirs)), ", ".join(map(str, uid))))
+                problems.append("%s have the same %s. One of them must change it." % (pair, describe(uid).replace(" (hidden)", "")))
+            elif _alike(uid, theirs):
+                problems.append("%s have IDs that make their radios hop alike, so they cannot be told apart. One of them must change it." % pair)
     return problems
 
 
@@ -162,8 +199,8 @@ def main(path):
             print("  " + problem)
         return 1
     teams = {}
-    for team, uid in entries:
-        teams.setdefault(team, []).append(describe(uid))
+    for team, *radio in entries:
+        teams.setdefault(team, []).append(describe(*radio))
     print("%s is ready to use: %s, %s." % (path, _count(len(entries), "radio"), _count(len(teams), "team")))
     for team, ids in teams.items():
         print("  %s: %s" % (team, "; ".join(ids)))

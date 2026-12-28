@@ -14,7 +14,8 @@ from multiprocessing import Pool
 from owrx.linkmonitor.history import History
 from owrx.linkmonitor.monitor import RATE_24, SLICE_24, Monitor
 from owrx.linkmonitor.recording import write
-from owrx.linkmonitor.simulator import Elrs24Link, ElrsLink, Hopper, KeyFob, NoiseBurst, Scene, SikLink, WiFi
+from owrx.linkmonitor.simulator import (
+    DataRadio, Elrs24Link, ElrsLink, Hopper, KeyFob, LoraModule, MlrsLink, NoiseBurst, Scene, SikLink, SteadySignal, WiFi, XbeeLink)
 from owrx.linkmonitor.teams import load
 
 LOW = (433050000, 434790000)
@@ -31,11 +32,12 @@ RELEASE = {AQUILA: 3, KESTREL: 4, FALCON: 3, HARRIER: 3, STRANGER: 4}
 TEAMS = load(os.path.join(os.path.dirname(__file__), "example-teams.csv"))
 
 
-def sik(net_id, start=0.0, stop=1e9, air=20, ground=32, band=LOW, ppm=0.0, rate=900, crystals=None):
-    # every radio's crystal is a little off: up to 8 parts in a million here
+def sik(net_id, start=0.0, stop=1e9, air=20, ground=32, band=LOW, ppm=0.0, rate=900, crystals=None, **settings):
+    # every radio's crystal is a little off, by up to 8 parts in a million here, and its timer by up to 1%
     crystals = crystals or (net_id * 37 % 17 - 8, net_id * 53 % 17 - 8)
+    clocks = tuple((net_id * k % 21 - 10) / 1000 for k in (13, 29))
     return SikLink(net_id, band, start, stop, air_db=air, ground_db=ground, air_rate=rate,
-                   duty=10 if band is LOW else 100, ppm=ppm, crystals=crystals)
+                   duty=10 if band is LOW else 100, ppm=ppm, crystals=crystals, clocks=clocks, **settings)
 
 
 def high(*args, **options):
@@ -48,6 +50,10 @@ def rc(uid, start=0.0, stop=1e9, mode="LoRa 250 Hz", ground=30, air=20, ppm=6):
 
 def rc868(uid, *args, **options):
     return ElrsLink(uid, *args, release=RELEASE[uid], **options)
+
+
+def mlrs(phrase, band, mode, start=0.0, stop=1e9, ground=30, air=22, ppm=4):
+    return MlrsLink(phrase, band, mode, start, stop, ground_db=ground, air_db=air, ppm=ppm)
 
 
 # What is on the air in each band. A band left out is empty.
@@ -63,6 +69,17 @@ SCENARIOS = [
         "868": lambda: [high(12, air=17, ground=31, ppm=5), high(77, 27, air=14, ground=28, ppm=-4),
                         rc868(HARRIER, 100, 45, 66, ground_db=31, air_db=17)],
         "24": lambda: [rc(AQUILA, 4), rc(KESTREL, 14, 74, ground=26, ppm=-8), rc(FALCON, 40, ground=33, ppm=2)],
+    },
+    {
+        "id": "types", "title": "Every type of radio", "open": 40,
+        "about": "One of each type it can tell apart. At 433 MHz: SiK telemetry, a second pair set to a faster speed from 14 "
+                 "seconds, and a LoRa module on one channel from 34. At 868 MHz: SiK, then Team 5\u2019s mLRS radio from 20, which "
+                 "is listed but not named, because the receiver sees only a few of its channels. At 2.4 GHz: Team 3\u2019s "
+                 "ExpressLRS, Team 5\u2019s mLRS from 12, which is named here, and an XBee from 36.",
+        "433": lambda: [sik(103, air=18, ground=31, ppm=-3), sik(61, 14, air=20, ground=30, speed=128),
+                        LoraModule(433.45e6, 125e3, 9, 40, 0.5, 34, levels=(22, 28))],
+        "868": lambda: [high(231, air=17, ground=31), mlrs("osprey", "868", "19 Hz", 20, ground=28, air=20)],
+        "24": lambda: [rc(AQUILA, 0, ground=29), mlrs("osprey", "2.4", "31 Hz", 12), XbeeLink(20, 40, 36, levels=(20, 25))],
     },
     {
         "id": "returns", "title": "Is it the same link?", "open": 16,
@@ -91,16 +108,19 @@ SCENARIOS = [
         "24": lambda: [rc(AQUILA, 0, ppm=4), rc(KESTREL, 8, ground=28, ppm=-6), rc(KESTREL, 60, ground=25, ppm=9)],
     },
     {
-        "id": "unknown", "title": "Signals it cannot name", "open": 22,
-        "about": "Two made-up hopping signals of unfamiliar width start at 30 and 40 seconds, on 433 and 866 MHz. They are "
-                 "listed as unknown. The second stops at 58 and returns at 70, marked only as possible, because its width and "
-                 "packet length are all there is to go on. At 2.4 GHz an ExpressLRS link that nobody registered starts at 34 "
-                 "and is listed without a name, and a made-up hopping signal starts at 50.",
-        "433": lambda: [sik(103, air=18, ground=31, ppm=-3), Hopper([433.2e6 + i * 1e5 for i in range(14)], 5e4, 0.02, 0.05, 30, level_db=26)],
+        "id": "unknown", "title": "Unsupported radios", "open": 26,
+        "about": "Radios of types it does not support, all made up. Each is listed as unknown, with what can be measured. At 433 MHz "
+                 "a serial data module stays on one frequency from 30 seconds. At 866 MHz a hopping data radio, much like SiK but on "
+                 "other channels, runs from 36 to 58 and returns at 70, marked only as possible. At 2.4 GHz an ExpressLRS link that "
+                 "nobody registered starts at 20 and is listed without a name, a hopping signal starts at 40, and a transmitter that "
+                 "never stops starts at 60.",
+        "433": lambda: [sik(103, air=18, ground=31, ppm=-3), DataRadio([434.2e6], 15000, 25000, start=30, levels=(22, 27))],
         "868": lambda: [high(77, air=15, ground=29, ppm=-4)] + [
-            Hopper([865.7e6 + i * 2.5e5 for i in range(7)], 3e5, 0.0055, 0.018, a, b, level_db=25) for a, b in ((40, 58), (70, 1e9))],
-        "24": lambda: [rc(AQUILA, 0, ground=28), rc(STRANGER, 34, 80, "LoRa 500 Hz", ppm=-3),
-                       Hopper([2440e6 + i * 1e6 for i in range(18)], 1e6, 0.0009, 0.0075, 50, level_db=24)],
+            DataRadio([865.6e6 + 2.1e5 * k for k in (3, 0, 7, 5, 1, 6, 2, 4)], 64000, 64000, 0.08, start=a, stop=b, levels=(23, 27))
+            for a, b in ((36, 58), (70, 1e9))],
+        "24": lambda: [rc(AQUILA, 0, ground=28), rc(STRANGER, 20, 80, "LoRa 500 Hz", ppm=-3),
+                       Hopper([2440e6 + i * 1e6 for i in range(18)], 1e6, 0.0009, 0.0075, 40, level_db=24),
+                       SteadySignal(2445.6e6, 1e6, 8e5, 60, level=22)],
     },
     {
         "id": "noise", "title": "Interference and Wi-Fi", "open": 30,
@@ -192,6 +212,11 @@ def score(scene, monitor):
                     counts[q[4]] = counts.get(q[4], 0) + 1
                     break
     best = {n: max(c, key=c.get) for n, c in owner.items()}
+    for x in monitor.tracker.links:
+        if getattr(x, "steady", False):
+            # it has no packets to compare: go by its frequency
+            best[x.number] = next((i for i, link in enumerate(scene.links) if isinstance(link, SteadySignal)
+                                   and abs(link.channels[0] - x.frequency) < 0.3 * link.width), None)
     # a link can be announced as new before its ID shows that it is an earlier one
     joined = {(e["was"], round(e["t"], 3)): e["link"] for e in monitor.events if e["kind"] == "resumed" and "was" in e}
     delays, found, used = [], 0, set()
@@ -224,8 +249,12 @@ def main(folder, wanted):
     with Pool(min(4, os.cpu_count() or 1)) as pool:
         results = dict(pool.map(run, jobs, chunksize=1))
     index = []
-    teams = [{"name": name, "network": next(uid for n, uid in TEAMS if n == name and isinstance(uid, int)),
-              "elrs": ":".join("%02x" % b for b in uid)} for name, uid in TEAMS if not isinstance(uid, int)]
+    teams = []
+    for name in dict.fromkeys(name for name, *_ in TEAMS):
+        ids = [uid for n, uid, *_ in TEAMS if n == name]
+        teams.append({"name": name, "network": next((x for x in ids if isinstance(x, int)), None),
+                      "elrs": next((":".join("%02x" % b for b in x) for x in ids if isinstance(x, tuple)), None),
+                      "mlrs": any(isinstance(x, str) for x in ids)})
     for session in (SCENARIOS[i] for i in chosen):
         parts = [part(session, band) for band in BANDS]
         scores = [results[p] for p in parts]

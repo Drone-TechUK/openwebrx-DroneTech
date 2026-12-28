@@ -18,7 +18,7 @@ def trial(seed):
     rng = np.random.default_rng(seed)
     network, other = (int(n) for n in rng.choice(500, 2, replace=False))
     links = [SikLink(n, LOW, s, air_db=rng.uniform(12, 30), ground_db=rng.uniform(18, 36), duty=10,
-                     ppm=rng.uniform(-15, 15), crystals=tuple(rng.uniform(-10, 10, 2)))
+                     crystals=tuple(rng.uniform(-10, 10, 2)), clocks=tuple(rng.uniform(-0.01, 0.01, 2)))
              for n, s in ((network, 0), (other, 0), (network, STARTS))]
     monitor = Monitor(433920000)
     for raw in Scene(433920000, links, 10, seed=seed).blocks():

@@ -58,15 +58,16 @@ raw 8-bit I/Q  →  Spectrum (FFT + noise floor)  →  PacketFinder (bursts → 
 | File | Role |
 |---|---|
 | `packets.py` | `Spectrum` (power per bin, tracks the noise floor) and `PacketFinder` (joins bins/rows above noise into `Packet{start,end,frequency,width,level,clean,begins}`). **Fully protocol-agnostic** — this is the layer that already works for *any* burst. |
-| `links.py` | `LinkTracker` groups packets into links. Link classes: `HopLink` (SiK telemetry), `ElrsLink` (ExpressLRS 868), `Elrs24Link` (ExpressLRS 2.4 GHz), `FixedLink` (unknown fixed-frequency), `UnknownLink` (repeated packets of a width no known type uses: listed, not counted apart). Each has `form()`, `matches()`, `take()`, `same_radio()`, `identify()`. |
-| `sik.py` | SiK hop maths: hop table from a network ID, and `network_id()` — recovering the ID from the observed hop order (no packet read). Warns when two pairs share one ID. |
+| `links.py` | `LinkTracker` groups packets into links. Supported types: `HopLink` (SiK), `ElrsLink` (ExpressLRS 868), `Elrs24Link` (ExpressLRS 2.4 GHz), `MlrsLink`, `LoraLink` (one channel), `XbeeLink` (802.15.4). Signals of no supported type: `FixedLink` (one frequency, or never stops) and `UnknownLink` (hops). Each has `form()`, `matches()`, `take()`, and says which packets it was `due` to send, `owns`, or may well have sent (`near`). |
+| `sik.py` | SiK hop and window maths, checked against the firmware on an emulated 8051; its settings (`SETTINGS`) and channels (`PLANS`); and `network_id()`, which works the ID out from the hop order. |
+| `mlrs.py` | mLRS hop maths, from a bind phrase. |
 | `elrs.py` | ExpressLRS FHSS maths: hop block/sequence from a 4-byte UID seed in each release (`RELEASES`), `match_offset()` (phase-agnostic hop-pattern match against registered IDs), `recover_seed()` (offline search). |
 | `teams.py` | Reads the list of registered radios from a CSV file, and refuses it if an ID could put a wrong name on a link. `example-teams.csv` is the list the simulation uses. |
 | `simulator.py` | Generates the raw 8-bit I/Q `rtl_sdr` would write (`SikLink`, `ElrsLink`, `Elrs24Link`, `Hopper`, `KeyFob`, `WiFi`, `NoiseBurst`, `Scene`), and the same from a HackRF at 20 MS/s. Firmware-faithful hop orders/timing; strengths/fading are modelled. |
 | `monitor.py` | `Monitor` ties Spectrum + PacketFinder + LinkTracker together. |
 | `history.py` | Waterfall as greyscale PNG tiles at three zoom levels. |
 | `scenarios.py`, `recording.py`, `publish.py` | Build the simulated viewer sessions and write recordings the page can open. |
-| `test/linkmonitor/` | 87 tests, all passing. `accuracy.py` (raw samples), `field24.py` (many random 2.4 GHz fields, quickly) and `shared_ids.py` are measurement harnesses. |
+| `test/linkmonitor/` | 113 tests, all passing. `accuracy.py` (raw samples), `field24.py` (many random 2.4 GHz fields, quickly) and `shared_ids.py` are measurement harnesses. |
 
 ### Frontend (`htdocs/monitor/`)
 
@@ -99,18 +100,17 @@ raw 8-bit I/Q  →  Spectrum (FFT + noise floor)  →  PacketFinder (bursts → 
 - A session lists its recordings in `parts` in `index.json`, one per band. The bands
   share nothing but the clock.
 
-**Simulated sessions** (`scenarios.py`), each on all three bands: three bands at once,
-is it the same link, two radios on one ID, signals it cannot name, interference on one
+**Simulated sessions** (`scenarios.py`), each on all three bands: three bands at once, every
+type of radio, is it the same link, two radios on one ID, unsupported radios, interference on one
 band, a busy field (links that drop out and return), an empty field. All three bands
 are rendered as raw samples and go through the same detector. A 2.4 GHz part takes about
 four minutes to build, the others half a minute.
 
 ### What is committed on `dronetech`
 
-As of `be98856`, the branch has **everything built so far, including live
-ExpressLRS identification** (earlier drafts of this note said that wiring was
-still uncommitted — it has since landed):
+The branch has **everything built so far**:
 
+- **Every type in "Radio types" below,** and any other signal as unknown.
 - **SiK (full):** detection, network-ID recovery from the hop order, shared-ID
   warnings.
 - **ExpressLRS maths:** `elrs.py`.
@@ -124,10 +124,68 @@ still uncommitted — it has since landed):
 - **2.4 GHz ExpressLRS** is detected, counted and named live by `Elrs24Link`, with
   several links on the air at once. See "The 2.4 GHz detector" below.
 - **Team list from a file** (`teams.py`), used by the simulation. See "Naming teams" below.
-- The whole frontend and 87 passing tests.
+- The whole frontend and 113 passing tests.
 
 **"Live" means the code path, not a receiver.** Nothing connects the monitor to a
 radio yet: it has only been fed simulated samples.
+
+### Radio types (2026-12-28)
+
+**SiK was modelled wrongly until now, and a real radio would not have been recognised.** The
+simulator had the same mistakes, so nothing showed them. From the firmware:
+
+| | Before | Firmware |
+|---|---|---|
+| Deviation at 64 kbit/s | 32 kHz (112 kHz wide) | 63.75 kHz (170 kHz wide) |
+| Timer tick | 16 µs | 15.67 µs, from an oscillator good to about 2% |
+| Bytes in a full packet | 249 | 250 |
+| Channel spacing at 433 MHz | 145 kHz | 150 kHz on the common chip, 145 on the newer one |
+
+`HopLink` now measures each radio's own step, and the lean between its two ends' windows. The
+channels and window lengths are the same as SiK's own code gives on an emulated 8051 (`sdcc`,
+`s51`): 240 IDs and 40 settings. `test_monitor.py` keeps some of the values.
+
+| Radio | Band | Listed as | Named? |
+|---|---|---|---|
+| SiK, 16 to 250 kbit/s, error correction, short windows | 433, 868 | `SiK` | Yes, by Net ID. Channels other than the usual 10 go in the team list |
+| ExpressLRS, also when it carries MAVLink | 2.4 (868) | `ELRS` | Yes, by UID |
+| mLRS | 2.4 | `mLRS` | Yes, by bind phrase, if three or more of its channels are in view |
+| mLRS | 868, 433 | `mLRS` | No. At 868 MHz too few channels are in view, and at 433 MHz all radios use the same two |
+| LoRa serial modules, trackers | 433, 868 | `LoRa` | No, it carries nothing to tell them apart |
+| XBee and others of 802.15.4 | 2.4 | `XBee` | No |
+| RFD868x and 868ux, Crossfire, DragonLink, XBee SX 868, HC-12 and the like | 433, 868 | expected `UNK`, not tried | No. RFDesign's firmware is based on SiK, so its radios may show as `SiK` |
+| FrSky, FlySky, Spektrum and other control links with telemetry | 2.4 | expected `UNK`, not tried | No |
+| Wi-Fi telemetry (ESP8266, ESP32, PW-Link, AeroTel-24) | 2.4 | not listed: wider than 5 MHz | No |
+| Herelink, SIYI and other digital video links | 2.4, 5.8 | not listed: wider than 5 MHz | No |
+| RFD900x, P900, CUAV P8 and P9, XBP9X | 902 to 928 | outside the UK bands and the event's | |
+| 4G and satellite modems | | out of reach of this receiver | |
+
+The survey started from ArduPilot's own list of telemetry radios. The unknown detector has been tested
+on made-up signals (fixed, hopping, never stopping), not on models of the radios marked "not tried".
+
+- **mLRS** (`MlrsLink`): a packet each way in every frame, on one channel, and a short round of
+  channels (24, 18 or 12 at 2.4 GHz, 6 at 868). Its hop seed has only 16 bits, so a match proves
+  less than it does for ExpressLRS. `chance()` works out the odds that a stranger fits as well, and
+  above 1 in 200 it stays unnamed. The phrase lets anyone join the link, so it is never shown.
+  **Its hop maths was written from the source but has not been run against the compiled firmware,**
+  unlike SiK and ExpressLRS. It also hops below 865 MHz, which the event does not allow.
+- **LoRa** (`PacketFinder._lora`): the strongest frequency moves by the same amount from row to
+  row. It works from about spreading factor 9 up, and 7 at 125 kHz. Faster ones are listed as unknown.
+- **Unknown** (`_unexplained`, `FixedLink`, `UnknownLink`): packets that no link was due to send,
+  owns or may well have sent, once they have repeated for about 3 seconds, or 1 if no supported
+  type is that wide. If a supported type makes them out later, its row takes over (`_take_back`,
+  event `merged` with `why: type`). Two unknown radios that look alike share a row. A signal that
+  never stops has no packets: `PacketFinder.steady` finds it by the share of time each frequency is in use.
+- **Limits:** a crowded band hides unknown signals that sit on a known link's channels. Unknown
+  hoppers at 2.4 GHz with packets of many lengths need about 20 packets a second. 5.8 GHz is not watched.
+- **Measured, on simulated signals only:** 20 random 2.4 GHz fields with two mLRS radios, one
+  ExpressLRS link and, in half of them, Wi-Fi: both mLRS radios listed in 18, the registered one named in 17, no
+  wrong names, no false rows. The three not named had one or two channels in view. Two SiK pairs on one ID: warned in 36 of 40, and in none of 72
+  fields where every ID differed. The usual figures for SiK and ExpressLRS are in `accuracy.json`; those from before
+  2026-12-28 were on the wrong SiK model.
+- **Two mistakes to avoid.** `one_pair` decides between a pair heard twice and two pairs on one ID, and
+  loosening it hides real clashes: run `shared_ids.py` after any change. And two links that send at once on
+  neighbouring channels look like one XBee packet, so `_look` leaves out what a known link was due to send.
 
 ### Naming teams (2026-12-28)
 
@@ -144,7 +202,7 @@ radio yet: it has only been fed simulated samples.
   modes are not recognised.
 - **Team list:** `python3 -m owrx.linkmonitor.teams LIST.csv` checks one, and
   `Monitor(teams=teams.load("LIST.csv"))` uses it. The whole list is refused if two teams share
-  an ID, or have IDs that hop alike (`elrs.alike`), or if a SiK ID is 25 or above 499. Nothing
+  an ID, or have IDs that hop alike (`elrs.alike`, `mlrs.alike`), or if a SiK ID is 25 or above 499. Nothing
   loads the list by itself yet, because nothing runs the monitor on a real receiver yet.
 - If a shared ID reaches `LinkTracker` some other way, the link shows both names. ID 25 names nobody.
 - **The real list is private.** `.gitignore` covers `teams*.csv` in the top folder.
@@ -212,7 +270,7 @@ It stays on one 20 MHz slice, as agreed, and the earlier sweeping model
   At 868 MHz hops may be counted from part-way through one, so the sync channel can show up at
   two neighbouring places. `ElrsLink.telling` allows for that.
 - **Unfamiliar widths.** Packets that fitted no known width vanished without a trace.
-  They are now listed as `Unknown`.
+  They are now listed as `Unknown`, and since 2026-12-28 so are those of a familiar width.
 - **SiK links that switch off.** Other links' packets that landed on the silent
   link's next channel kept it "on the air", so it never went grey and its return
   looked like a clash. Only a packet that opens a window on time now proves that a
@@ -263,9 +321,8 @@ produce and matches it — instant and positive.
 | **Analog FPV video** | 5.8 raceband | trivial (steady carrier) | channel = identity | n/a |
 
 **Two architecture notes for the build:**
-1. The detector currently hard-codes two signal widths (128 kHz GFSK, 500 kHz
-   ELRS) in `PacketFinder` and `Scene._render`. New modulations mean adding
-   width/shape classes.
+1. *(Done.)* A new type is a link class with its own widths, and a waveform in the simulator.
+   Take both from the firmware's register settings, not from each other: see "Radio types" above.
 2. **Spektrum's DSSS does not look like a narrow GFSK burst or a LoRa chirp** —
    its energy is spread ~1 MHz. It is the one protocol that needs a genuinely
    different detector front-end, not just new timing constants.
@@ -443,7 +500,8 @@ cybersecurity tasks."* The work then completed on 4.8 with all tests passing.
 - **Repo:** `github.com/Drone-TechUK/openwebrx-dronetech`, branch `dronetech`.
 - **Firmware the maths follows:** SiK (`github.com/ArduPilot/SiK`: `tdm.c`,
   `freq_hopping.c`), ExpressLRS (`github.com/ExpressLRS/ExpressLRS`: `OTA.cpp`
-  `OtaGetUidSeed`, `FHSS.cpp`; before 4.1 the seed is in `common.cpp`). Open-protocol hop↔ID references:
+  `OtaGetUidSeed`, `FHSS.cpp`; before 4.1 the seed is in `common.cpp`), mLRS
+  (`github.com/olliw42/mLRS`: `fhss.cpp`, `setup.h`, `common_types.cpp`, `sx-drivers`). Open-protocol hop↔ID references:
   `github.com/pascallanger/DIY-Multiprotocol-TX-Module`.
 - **The ExpressLRS 4-of-6-byte fact:** the 6-byte bind-ID is an MD5 of the bind
   phrase; the firmware seeds the hop order from bytes [2..5] and the receiver's

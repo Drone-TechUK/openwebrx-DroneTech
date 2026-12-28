@@ -42,12 +42,20 @@ class Spectrum:
         # For two averaged spectra that point sits at 0.4805 of the mean.
         quiet = np.percentile(power, 25, axis=0) / 0.4805
         if self.floor is None:
-            self.floor = self._smooth(quiet)
+            self.floor = self._smooth(self._level(quiet))
         self.rise = max(1.0, float(np.percentile(quiet / self.floor, 25)))
         # do not learn a raised floor as normal
         if self.rise < 1.6:
             self.recent = (self.recent + [quiet])[-40:]
-            self.floor = self._smooth(np.percentile(self.recent, 25, axis=0))
+            self.floor = self._smooth(self._level(np.percentile(self.recent, 25, axis=0)))
+
+    @staticmethod
+    def _level(quiet):
+        """The floor without any signal that is nearly always there: that would soon pass for noise.
+
+        A receiver's own noise differs by less than 3 dB or so across the view.
+        """
+        return np.minimum(quiet, 2 * np.percentile(quiet, 25))
 
     @staticmethod
     def _smooth(x):
@@ -59,15 +67,17 @@ class Packet:
     """One transmission.
 
     `clean` means nothing else overlapped it. `begins` means its start time can
-    be trusted, even if another signal joined before it ended.
+    be trusted, even if another signal joined before it ended. `lora` is
+    (bandwidth in Hz, spreading factor), if it sweeps as LoRa does.
     """
 
-    __slots__ = ("start", "end", "frequency", "width", "level", "clean", "begins", "link")
+    __slots__ = ("start", "end", "frequency", "width", "level", "clean", "begins", "lora", "link")
 
-    def __init__(self, start, end, frequency, width, level, clean, begins=None):
+    def __init__(self, start, end, frequency, width, level, clean, begins=None, lora=None):
         self.start, self.end, self.frequency = start, end, frequency
         self.width, self.level, self.clean = width, level, clean
         self.begins = clean if begins is None else begins
+        self.lora = lora
         self.link = None
 
     @property
@@ -76,7 +86,7 @@ class Packet:
 
 
 class _Track:
-    __slots__ = ("first", "last", "low", "high", "rows", "total", "head", "tail", "clean", "recent")
+    __slots__ = ("first", "last", "low", "high", "rows", "total", "head", "tail", "clean", "recent", "peaks", "full")
 
     def __init__(self, row, low, high, clean):
         self.first = self.last = row
@@ -85,6 +95,8 @@ class _Track:
         self.total = np.zeros(BINS)
         self.head = self.tail = 0.0
         self.recent = []
+        self.peaks = []     # the strongest bin in each row
+        self.full = 0       # rows in which it filled its whole width
 
 
 class PacketFinder:
@@ -97,15 +109,48 @@ class PacketFinder:
     GAP, THIN_GAP = 1, 12   # rows that may be missing inside a packet
     THIN = 8            # bins: on-off keyed signals are this narrow
     SETTLE = 6          # rows for a chirp to show its full width
-    WIDEST = 80         # bins: more than any single link here uses
+    WIDEST = 80, 110    # bins: more than any single link uses, at 2.4 GHz and below 1 GHz
     LONGEST = 1.0       # seconds: longer signals are reported in pieces
+    SWEEPS = 5e6        # samples a second, above which a row is too short to show a LoRa sweep
+    LORA = (62500, 125000, 250000, 500000)      # its usual bandwidths, in Hz
+    SPELL, SPELLS = 0.25, 10                    # a signal never stops if it is there for so many spells of so many seconds
 
     def __init__(self, rate, centre):
+        self.sweeps = rate < self.SWEEPS
+        self.widest = self.WIDEST[self.sweeps]
         self.bin = rate / BINS
         self.step = BINS * AVERAGE / rate
         self.centre = centre
         self.row = 0
         self.open = []
+        self.there, self.power, self.rows = np.zeros(BINS), np.zeros(BINS), 0
+        self.spells = []        # the share of each spell in which every bin held a signal, and the power there
+
+    def steady(self):
+        """Signals that have not stopped for a while, as (frequency, width in Hz, level in dB)."""
+        if len(self.spells) < self.SPELLS:
+            return []
+        always = np.zeros(BINS + 2, np.int8)
+        always[1:-1] = np.min([share for share, _ in self.spells], axis=0) > 0.97
+        power = np.mean([power for _, power in self.spells], axis=0)
+        found, change = [], np.diff(always)
+        for a, b in zip(np.nonzero(change == 1)[0].tolist(), np.nonzero(change == -1)[0].tolist()):
+            if b - a < 5 or b - a > BINS // 2:
+                continue
+            shape = np.clip(power[a:b] - 1, 0, None)
+            inside = np.nonzero(shape > shape.max() / 10)[0]
+            middle = (np.arange(a, b) * shape).sum() / shape.sum()
+            found.append((float(self.centre + (middle - BINS / 2) * self.bin), float((inside[-1] - inside[0] + 1) * self.bin),
+                          float(10 * np.log10(shape.max()))))
+        return found
+
+    def _count(self, mask, power):
+        self.there += mask.sum(axis=0)
+        self.power += power.sum(axis=0)
+        self.rows += len(mask)
+        if self.rows * self.step >= self.SPELL:
+            self.spells = (self.spells + [(self.there / self.rows, self.power / self.rows)])[-self.SPELLS:]
+            self.there, self.power, self.rows = np.zeros(BINS), np.zeros(BINS), 0
 
     def feed(self, power, rise):
         found = []
@@ -117,6 +162,7 @@ class PacketFinder:
         mask = np.zeros((rows, BINS + 2), np.int8)
         mask[:, 1:-1] = smooth > self.THRESHOLD * rise
         mask[:, :4] = mask[:, -4:] = 0
+        self._count(mask[:, 1:-1], power)
         change = np.diff(mask, axis=1)
         row_of, low = np.nonzero(change == 1)
         high = np.nonzero(change == -1)[1]
@@ -149,19 +195,22 @@ class PacketFinder:
         if track is not None:
             low, high = min(track.low, a), max(track.high, b)
             settled = row - track.first >= self.SETTLE
-            joined = (settled and high - low > track.high - track.low + (10 if track.high - track.low > 30 else 5)) or high - low > self.WIDEST
+            joined = (settled and high - low > track.high - track.low + (10 if track.high - track.low > 30 else 5)) or high - low > self.widest
             track.recent = [x for x in track.recent if x[0] > row - 9] + [(row, a, b)]
             lost = max(6, 0.4 * (track.high - track.low))
-            left = row - track.first > 16 and (
+            # a slow sweep is only ever in one part of its channel, so none of it has left
+            left = track.full > 0.5 * track.rows and row - track.first > 16 and (
                 min(x[1] for x in track.recent) > track.low + lost or
                 max(x[2] for x in track.recent) < track.high - lost)
-            if joined or left or (row - track.first) * self.step > self.LONGEST:
+            lasting = (row - track.first) * self.step > self.LONGEST
+            if joined or left or lasting:
                 # another signal has joined or left: start again from here
                 self.open.remove(track)
-                self._finish(track, found, rise, cut=True)
-                track, clean = None, False
+                self._finish(track, found, rise, cut=joined or left)
+                track, clean = None, not (joined or left)
             else:
                 track.low, track.high = low, high
+                track.full += b - a > 0.75 * (high - low)
         if track is None:
             track = _Track(row, a, b, clean)
             self.open.append(track)
@@ -174,6 +223,42 @@ class PacketFinder:
         if track.rows == 1:
             track.head = track.tail
         track.last = row
+        if self.sweeps:
+            track.peaks.append((row, a + int(line[a:b].argmax())))
+
+    def _lora(self, t):
+        """(bandwidth, spreading factor) if the signal sweeps steadily as LoRa does, or None.
+
+        The strongest frequency moves by the same amount from row to row, and jumps back when it
+        reaches the edge of the channel. Any other signal stays, or jumps between a few frequencies.
+        """
+        if len(t.peaks) < 16:
+            return None
+        rows, peaks = np.array(t.peaks).T
+        best = 0.0, None
+        for bandwidth in self.LORA:
+            across = bandwidth / self.bin
+            if abs(t.high - t.low - across - 13) > 4 + 0.35 * across:       # the smoothing adds about 13
+                continue
+            for factor in range(5, 13):
+                each = bandwidth ** 2 / 2 ** factor * self.step / self.bin
+                lag = max(1, int(np.ceil(3 / each)))
+                if each > 0.9 * across or 2 * lag > len(peaks):
+                    continue        # too fast to follow, or too slow to see
+                # a row is two spectra, a little apart, and either may have the stronger peak
+                reach = 1.2 + (0.25 * min(each, 6) if lag == 1 else 0)
+                enough = max(0.45, 0.06 + 6 * reach / across)
+                moved = (peaks[lag:] - peaks[:-lag])[rows[lag:] - rows[:-lag] == lag]
+                if len(moved) < 8:
+                    continue
+                for way in (each * lag, -each * lag):
+                    # moving half the way round, or hardly at all, could be anything
+                    if min(way % across, -way % across) < 2.4:
+                        continue
+                    fit = float(np.mean((moved - way + reach) % across <= 2 * reach))
+                    if fit > max(enough, best[0]):
+                        best = fit, (bandwidth, factor)
+        return best[1]
 
     def _close(self, found, rise):
         still = []
@@ -195,11 +280,15 @@ class PacketFinder:
             return
         inside = np.nonzero(smooth > top / 10)[0]
         weights = np.clip(shape[inside[0]:inside[-1] + 1], 0, None)
-        middle = (np.arange(len(weights)) * weights).sum() / weights.sum() + inside[0] + a
         typical = weights.sum()
+        # The middle of the band it fills. A short packet may hold more ones than zeros, or the other
+        # way round, and then has more power on one side, so high peaks count for no more than the rest
+        weights = np.minimum(weights, top / 4)
+        middle = (np.arange(len(weights)) * weights).sum() / weights.sum() + inside[0] + a
         start = t.first + 1 - min(1.0, max(0.05, t.head / max(typical, 1e-9)))
         end = t.last + min(1.0, max(0.05, t.tail / max(typical, 1e-9)))
         found.append(Packet(float(start * self.step), float(end * self.step),
                             float(self.centre + (middle - BINS / 2) * self.bin),
                             float((inside[-1] - inside[0] + 1) * self.bin),
-                            float(10 * np.log10(top)), t.clean and not cut, t.clean))
+                            float(10 * np.log10(top)), t.clean and not cut, t.clean,
+                            self._lora(t) if self.sweeps else None))

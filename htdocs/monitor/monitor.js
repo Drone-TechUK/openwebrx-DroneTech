@@ -3,7 +3,7 @@
 const $ = id => document.getElementById(id);
 const BASE = "recordings/";
 const ALERTS = ["started", "noise-up", "shared-id"], FACTORY = 25;
-const PROTOCOLS = { SiK: "SiK telemetry", ELRS: "ExpressLRS", UNK: "Unknown" };
+const PROTOCOLS = { SiK: "SiK telemetry", mLRS: "mLRS telemetry and control", ELRS: "ExpressLRS", LoRa: "LoRa radios", XBee: "XBee and similar", UNK: "Unknown" };
 const TOAST_SECONDS = 12, TOASTS = 3;
 // every band has a place on the page; `centre` and `span` are what it shows when nothing is receiving it
 const BANDS = [
@@ -522,7 +522,7 @@ function rows(band) {
     const clash = shared.length ? `, shared with ${shared.map(n => band.nameOf(n)).join(" and ")}` : "";
     if (l.idLabel !== undefined && l.idLabel !== null) {
       id.hidden = false;
-      id.textContent = l.identified !== null && l.identified <= now ? "ID " + l.idLabel + clash : "identifying the ID…";
+      id.textContent = l.identified !== null && l.identified <= now ? (l.code === "mLRS" ? "" : "ID ") + l.idLabel + clash : "identifying the ID…";
     } else {
       id.hidden = l.network === null || l.network === undefined || l.identified > now;
       id.textContent = id.hidden ? "" : `network ID ${l.network}` + (l.team ? " · " + l.team : "") + (clash || (l.network === FACTORY ? " (factory setting)" : ""));
@@ -565,8 +565,8 @@ function words(e, band) {
       (band.rec.events.some(x => x.kind === "started" && x.link === e.was && Math.abs(x.t - e.t) < 0.5) ? `. First listed as ${band.nameOf(e.was)}` : "")];
     case "stopped": return [`${name} stopped`, "Last packet heard at this time"];
     case "shared-id": return [`${names(e.links, " and ")} share ${typeof e.network === "number" ? "network " : ""}ID ${e.network}`, "Their radios could pick each other up. Give one team a different ID"];
-    case "identified": return [`${name} identified`, (l.network ? "Network ID " : "ExpressLRS ID ") + e.label];
-    case "merged": return [`${name} was ${band.nameOf(e.into)}`, "The same radio had been counted twice"];
+    case "identified": return [`${name} identified`, (l.network ? "Network ID " : l.code === "mLRS" ? "Matched by its " : "ExpressLRS ID ") + e.label];
+    case "merged": return e.why === "type" ? [`${name} is ${band.nameOf(e.into)}`, "Enough was heard to tell its type"] : [`${name} was ${band.nameOf(e.into)}`, "The same radio had been counted twice"];
     case "noise-up": return [`Noise rose by ${e.db} dB`, "Across the whole band"];
     case "noise-down": return ["Noise back to normal", ""];
     case "brief": return [`Short signal at ${mhz(e.frequency)} MHz`, `${e.seconds.toFixed(2)} s, too brief to be a link`];
@@ -743,10 +743,10 @@ function check() {
   $("truth").replaceChildren(make("tbody", {}, line("Links really on the air", n), line("Links found", s.found), line("False links", s.extra),
     ...(s.ids ? [line("Network IDs worked out", s.idsWrong ? `${s.idsRight} right, ${s.idsWrong} wrong` : `${s.idsRight} of ${s.ids}, all right`)] : []), line("Time from switch-on to alert", s.delays.length ? s.delays.map(d => d.toFixed(1) + " s").join(", ") : "no switch-ons"),
     line("Returns proved by a registered ID", s.returned), line("Returns marked likely or possible", s.suspected)));
-  $("teams").replaceChildren(make("thead", {}, make("tr", {}, ...["Team", "Telemetry network", "ExpressLRS"].map(x => make("th", { textContent: x })))),
-    make("tbody", {}, ...(s.teams || []).map(x => line(x.name, x.network ?? "", x.elrs ?? ""))));
-  $("limits").textContent = "At 2.4 GHz the receiver hears 20 of the band's 80 MHz. Links hop over all of it, so each keeps passing through, but its count is a minimum. Wi-Fi is not listed. " +
-    "Radio timings and hop orders follow the published SiK and ExpressLRS firmware. Signal strengths, fading and message sizes are assumptions. A network ID is worked out from the hop order, not read from the packets, and needs the usual 10-channel settings. Two pairs on one ID that happen to run in step show as a single link, with no warning. This has not been tried with a real radio or on a Raspberry Pi.";
+  $("teams").replaceChildren(make("thead", {}, make("tr", {}, ...["Team", "SiK Net ID", "ExpressLRS", "mLRS"].map(x => make("th", { textContent: x })))),
+    make("tbody", {}, ...(s.teams || []).map(x => line(x.name, x.network ?? "", x.elrs ?? "", x.mlrs ? "bind phrase" : ""))));
+  $("limits").textContent = "At 2.4 GHz the receiver hears 20 of the band's 80 MHz. Links hop over all of it, so each keeps passing through, but its count is a minimum. " +
+    "Radio timings and hop orders follow the published SiK, ExpressLRS and mLRS firmware. Any other signal is listed as unknown once it has kept coming back for about 3 seconds, unless it is wider than 5 MHz, as Wi-Fi and digital video are. Signal strengths, fading and message sizes are assumptions. A network ID is worked out from the hop order, not read from the packets, and needs the usual 10 channels, or the radio's own settings in the team list. Two pairs on one ID that happen to run in step show as a single link, with no warning. This has not been tried with a real radio or on a Raspberry Pi.";
   $("accuracy").parentElement.hidden = !accuracy.length;
   if (!accuracy.length) return;
   const names = [...new Set(accuracy.map(a => a.band))], counts = [...new Set(accuracy.map(a => a.links))].sort((a, b) => a - b);

@@ -10,6 +10,7 @@ from multiprocessing import Pool
 
 import numpy as np
 
+from owrx.linkmonitor import sik
 from owrx.linkmonitor.monitor import RATE_24, SLICE_24, Monitor
 from owrx.linkmonitor.simulator import ELRS_24, Elrs24Link, ElrsLink, Scene, SikLink
 
@@ -39,8 +40,9 @@ def trial(job):
     else:
         centre, limits, duty = BANDS[band]
         links = [SikLink(int(n), limits, STARTS if i == count - 1 else 0, air_db=rng.uniform(12, 30),
-                         ground_db=rng.uniform(18, 36), air_rate=rng.uniform(300, 1200), duty=duty, ppm=rng.uniform(-15, 15),
-                         crystals=tuple(rng.uniform(-10, 10, 2)))
+                         ground_db=rng.uniform(18, 36), air_rate=rng.uniform(300, 1200), duty=duty,
+                         crystals=tuple(rng.uniform(-10, 10, 2)), clocks=tuple(rng.uniform(-0.01, 0.01, 2)),
+                         spacing=int(rng.choice(sik.spacings(sik.Plan(*limits, 10)))))
                  for i, n in enumerate(rng.choice(500, count, replace=False))]
     scene, monitor = Scene(centre, links, SECONDS, rate, seed=seed), Monitor(centre, rate)
     for raw in scene.blocks():

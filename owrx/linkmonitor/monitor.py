@@ -27,12 +27,12 @@ class Monitor:
         packets = self.finder.feed(power, rise)
         if self.history is not None:
             self.history.add(power)
-        return self.track(packets, len(power) * self.spectrum.step, rise)
+        return self.track(packets, len(power) * self.spectrum.step, rise, self.finder.steady())
 
-    def track(self, packets, seconds, rise=1.0):
-        """Take the packets found in the next `seconds` of signal."""
+    def track(self, packets, seconds, rise=1.0, steady=()):
+        """Take the packets found in the next `seconds` of signal, and any signals that do not stop."""
         self.now += seconds
-        events = self.tracker.feed(packets, self.now, 10 * math.log10(rise))
+        events = self.tracker.feed(packets, self.now, 10 * math.log10(rise), steady)
         self.packets += packets
         self.events += events
         for e in events:

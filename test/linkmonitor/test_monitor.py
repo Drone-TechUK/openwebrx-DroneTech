@@ -23,7 +23,7 @@ def follow(centre, sources, seconds, rate=6500000, seed=1, **options):
     """The same without the radio signal: the packets go straight to the tracker, which is far quicker."""
     monitor = Monitor(centre, rate, **options)
     sent = Scene(centre, sources, seconds, rate, seed=seed).packets
-    heard = [Packet(t, t + length, f, sources[i].width, level, not any(
+    heard = [Packet(t, t + length, f, getattr(sources[i], "seems", sources[i].width), level, not any(
         j != i and s < t + length and t < s + long and abs(f - g) < (sources[i].width + sources[j].width) / 2 + 30e3
         for s, long, g, _, j in sent[max(0, n - 6):n + 7]))
         for n, (t, length, f, level, i) in enumerate(sent)]
@@ -37,36 +37,46 @@ def kinds(monitor):
 
 
 class SimulatorTest(TestCase):
-    def test_sik_timing_matches_firmware(self):
-        window, silence, byte = sik.timing(64)
-        self.assertAlmostEqual(window, 0.113808, 6)
-        self.assertAlmostEqual(silence, 0.00416, 6)
-        self.assertAlmostEqual(byte, 0.000144, 6)
+    # From SiK's own code (tdm.c, main.c, freq_hopping.c), run on an emulated 8051, the processor in the radio
+    WINDOWS = {(64, False, 131, False): (7140, 260), (64, True, 131, False): (6978, 404), (64, False, 33, False): (2046, 260),
+               (64, False, 131, True): (7086, 260), (250, True, 131, False): (2352, 152), (16, False, 131, False): (8122, 858)}
+    CHANNELS = {(7, LOW): (433162064, 150000, [8, 0, 6, 2, 3, 7, 5, 9, 4, 1]), (1, HIGH): (865314750, 250000, [8, 3, 9, 7, 0, 6, 1, 4, 5, 2])}
+
+    def test_sik_timing_is_the_firmwares_own(self):
+        for (rate, ecc, longest, aes), ticks in self.WINDOWS.items():
+            window, silence, _ = sik.timing(rate, ecc, longest, aes)
+            self.assertEqual((round(window / sik.TICK), round(silence / sik.TICK)), ticks)
+        # a tick is a little shorter than the 16 microseconds it is called
+        self.assertAlmostEqual(sik.TICK * 1e6, 15.673, 3)
+
+    def test_sik_channels_are_the_firmwares_own(self):
+        for (network, band), (lowest, step, order) in self.CHANNELS.items():
+            self.assertEqual(sik.channels(network, sik.Plan(*band, 10)), [lowest + step * k for k in order])
 
     def test_each_network_has_its_own_channels(self):
-        a, b = sik.channels(25, *LOW), sik.channels(42, *LOW)
+        a, b = sik.channels(25, sik.PLANS[0]), sik.channels(42, sik.PLANS[0])
         self.assertEqual(len(set(a)), 10)
         self.assertTrue(all(LOW[0] < f < LOW[1] for f in a + b))
         self.assertNotEqual(a, b)
 
 
 class NetworkIdTest(TestCase):
-    def heard(self, network, band, off=0.0, count=10):
-        tones = sik.channels(network, *band)
+    def heard(self, network, plan, step, off=0.0, count=10):
+        tones = sik.channels(network, plan, step)
         return {(n + 3) % 10: tones[n] * (1 + off) for n in range(count)}
 
     def test_hop_order_gives_the_id(self):
         for network in (25, 42, 499):
-            for band in (LOW, HIGH):
-                step = sik.spacing(*band)
-                self.assertEqual(sik.network_id(self.heard(network, band, 8e-6), step), network)
+            for plan in sik.PLANS[:2]:
+                for step in sik.spacings(plan):
+                    self.assertEqual(sik.network_id(self.heard(network, plan, step, 8e-6), plan, step), network)
 
     def test_too_little_evidence_gives_no_id(self):
-        self.assertIsNone(sik.network_id(self.heard(25, LOW, count=6), sik.spacing(*LOW)))
+        self.assertIsNone(sik.network_id(self.heard(25, sik.PLANS[0], 150000, count=6), sik.PLANS[0], 150000))
 
     def test_an_order_no_id_makes_gives_no_id(self):
-        tones = sorted(sik.channels(25, *LOW))
-        self.assertIsNone(sik.network_id(dict(enumerate(tones)), sik.spacing(*LOW)))
+        tones = sorted(sik.channels(25, sik.PLANS[0]))
+        self.assertIsNone(sik.network_id(dict(enumerate(tones)), sik.PLANS[0], 150000))
 
     def test_two_radios_on_one_id_raise_a_warning(self):
         monitor = listen(433920000, [SikLink(25, LOW, duty=10), SikLink(25, LOW, start=5, duty=10, ppm=6)], 11, seed=2)
@@ -186,7 +196,7 @@ class ReturningLinkTest(TestCase):
     def test_a_guess_is_dropped_once_the_id_settles_it(self):
         # a new link can be marked as possibly an earlier one before its ID proves that it is
         tracker = LinkTracker(*LOW, teams=self.TEAMS)
-        old, new = (HopLink(n, first, 145000, 433.2e6, 0.118, first, first) for n, first in ((1, 0.0), (2, 9.0)))
+        old, new = (HopLink(n, first, sik.PLANS[0], 150000, sik.SETTINGS[0], first, 0.116, 433.2e6, first, 0.0) for n, first in ((1, 0.0), (2, 9.0)))
         old.network, old.active, tracker.links = 61, False, [old, new]
         new.like, new.sure, new.suspected = [1], "possibly", 15.0
         tracker._came_back(old, new, 17.0)
@@ -317,7 +327,8 @@ class UnknownSignalTest(TestCase):
         link, = monitor.tracker.links
         self.assertEqual(link.kind, "Unknown")
         self.assertIn("hops", link.detail)
-        self.assertLess(monitor.events[0]["raised"] - 1, 2)
+        # a fast SiK radio is about as wide, so it waits a little to be sure that this is not one
+        self.assertLess(monitor.events[0]["raised"] - 1, 3.5)
 
     def test_two_kinds_of_unknown_signal_are_two_entries(self):
         tracker = LinkTracker(2430e6, 2450e6)
