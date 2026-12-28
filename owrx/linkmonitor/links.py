@@ -41,6 +41,9 @@ class Link:
             self.levels.append((packet.start, packet.level))
             self.frequencies[self.channel(packet.frequency)] += 1
 
+    def stop(self):
+        self.active = False
+
     def channel(self, frequency):
         return round(frequency / 10000) * 10000
 
@@ -79,6 +82,29 @@ class HopLink(Link):
         self.reach = max(12000, 0.075 * spacing)
         self.tones = {}
         self.network, self.identified, self.doubt = None, None, 0
+        # the last packet to open a window on time and on its known channel, and any since that prove nothing
+        self.proof, self.loose = first, []
+
+    def take(self, packet):
+        """Count a packet, once it is sure that the link is still on the air.
+
+        Other links' packets sometimes land where this one's could be. Alone they
+        would keep a link alive long after its radio was switched off.
+        """
+        if packet.start > self.proof + self.step:
+            packet.link = self.number
+            self.loose.append(packet)
+            return
+        for p in self.loose:
+            super().take(p)
+        self.loose = []
+        super().take(packet)
+
+    def stop(self):
+        super().stop()
+        for p in self.loose:
+            p.link = None
+        self.loose = []
 
     def channel(self, frequency):
         return round((frequency - self.offset) / self.spacing)
@@ -135,6 +161,8 @@ class HopLink(Link):
         elif sharp:
             self.trust[n] = min(6, self.trust.get(n, 0) + 1)
         if sharp:
+            if known == k:
+                self.proof = max(self.proof, packet.start)
             # follow the slow drift of the radio's clock
             self.origin += 0.1 * (into - self.OPENING)
             if packet.clean:
@@ -619,6 +647,11 @@ class LinkTracker:
         hops = [x for x in self.links if x.active and isinstance(x, HopLink)]
         for link in hops:
             link.identify(now, self.seen - {link.network})
+            # too little of the hop order may have been heard to know it at first sight
+            old = next((x for x in self.links if isinstance(x, HopLink) and not x.active and x.last < link.began
+                        and x.network == link.network and self._tells_apart(x)), None)
+            if old is not None:
+                self._came_back(old, link, now)
         self.seen.update(x.network for x in hops if x.network is not None)
         for i, a in enumerate(hops):
             for b in hops[i + 1:]:
@@ -695,7 +728,7 @@ class LinkTracker:
     def _stop(self, now):
         for link in self.links:
             if link.active and link.last < now - self.SILENT:
-                link.active = False
+                link.stop()
                 self.events.append({"kind": "stopped", "t": link.last, "raised": now, "link": link.number})
 
     def _noise(self, now, rise_db):

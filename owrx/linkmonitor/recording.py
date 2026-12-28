@@ -41,6 +41,43 @@ def write(folder, monitor, about, levels):
     return data
 
 
+def share_numbers(folder, parts):
+    """Number the links of several bands as one list, in the order they were found.
+
+    Each band has its own monitor, which counts from 1. `parts` are the recordings
+    of one session, and their files are rewritten.
+    """
+    sessions = []
+    for part in parts:
+        with open(os.path.join(folder, part, "recording.json")) as f:
+            data = json.load(f)
+        with open(os.path.join(folder, part, "packets.json")) as f:
+            sessions.append((part, data, json.load(f)))
+    found = {}
+    for part, data, _ in sessions:
+        for e in data["events"]:
+            if e["kind"] in ("present", "started"):
+                found[part, e["link"]] = e["raised"]
+        for x in data["links"]:
+            found[part, x["number"]] = min(x["found"], found.get((part, x["number"]), x["found"]))
+    number = {key: i for i, key in enumerate(sorted(found, key=lambda k: (found[k], parts.index(k[0]), k[1])), 1)}
+    for part, data, packets in sessions:
+        for x in data["links"]:
+            x["number"] = number[part, x["number"]]
+        for e in data["events"]:
+            for k in ("link", "into", "was"):
+                if k in e:
+                    e[k] = number.get((part, e[k]))
+            if "links" in e:
+                e["links"] = [number[part, n] for n in e["links"]]
+        data["states"] = [[t, rise, [[number[part, n], s, r] for n, s, r in active]] for t, rise, active in data["states"]]
+        packets = [p[:5] + [number.get((part, p[5]), -1) if p[5] > 0 else p[5]] for p in packets]
+        with open(os.path.join(folder, part, "recording.json"), "w") as f:
+            json.dump(data, f, separators=(",", ":"))
+        with open(os.path.join(folder, part, "packets.json"), "w") as f:
+            f.write("[\n" + ",\n".join(json.dumps(p, separators=(",", ":")) for p in packets) + "\n]\n")
+
+
 def _db(ratio):
     import math
     return 10 * math.log10(ratio)

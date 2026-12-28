@@ -11,7 +11,7 @@ from multiprocessing import Pool
 
 from owrx.linkmonitor.history import History
 from owrx.linkmonitor.monitor import Monitor
-from owrx.linkmonitor.recording import write
+from owrx.linkmonitor.recording import share_numbers, write
 from owrx.linkmonitor.simulator import ElrsLink, KeyFob, NoiseBurst, Scene, SikLink
 
 LOW = (433050000, 434790000)
@@ -88,10 +88,34 @@ SCENARIOS = [
 ]
 SECONDS = 90
 
+# One session on three bands at once, each with its own receiver
+FIELD = {
+    "id": "field", "title": "Three bands at once", "open": 20, "seconds": SECONDS,
+    "about": "Each band has its own receiver. At 433 MHz one of two telemetry links stops at 36 seconds and comes back at "
+             "62. At 866 MHz an ExpressLRS control link, which the event rules do not allow there, runs from 45 to 66 "
+             "seconds. At 2.4 GHz two registered teams fly in turn.",
+}
+FIELD_PARTS = [
+    {
+        "id": "field-433", "title": FIELD["title"], "about": FIELD["about"], "centre": 433920000, "open": FIELD["open"],
+        "sources": lambda: [sik(103, air=18, ground=31, ppm=-3), sik(61, 0, 36, air=20, ground=29, ppm=7),
+                            sik(61, 62, air=20, ground=29, ppm=7)],
+    },
+    {
+        "id": "field-868", "title": FIELD["title"], "about": FIELD["about"], "centre": 866500000, "open": FIELD["open"],
+        "sources": lambda: [sik(12, air=17, ground=31, band=HIGH, ppm=5), sik(77, 27, air=14, ground=28, band=HIGH, ppm=-4),
+                            ElrsLink((0x99, 0x44, 0xC1, 0x7B), 100, 45, 66, ground_db=31, air_db=17)],
+    },
+]
+FIELD_FLIGHTS = [
+    {"team": 0, "rate": "LoRa 250 Hz", "start": 8.0, "stop": 48.0, "ppm": 6, "level": 25},
+    {"team": 1, "rate": "FLRC 500 Hz", "start": 54.0, "stop": 90.0, "ppm": -8, "level": 23},
+]
+
 
 def run(job):
     folder, index = job
-    s = SCENARIOS[index]
+    s = (SCENARIOS + FIELD_PARTS)[index]
     rate, seconds, teams = s.get("rate", RATE), s.get("seconds", SECONDS), s.get("teams", ())
     began = time.time()
     scene = Scene(s["centre"], s["sources"](), seconds, rate, seed=100 + index)
@@ -154,11 +178,33 @@ def score(scene, monitor):
             "ids": len(named), "idsRight": sum(a == b for a, b in named), "idsWrong": sum(a not in (None, b) for a, b in named)}
 
 
+def field(folder, results):
+    """Join the parts of the three-band session into one entry."""
+    from owrx.linkmonitor import sweep_session
+    sweep_session.build(folder, "field-24", FIELD_FLIGHTS, SECONDS, title=FIELD["title"], about=FIELD["about"],
+                        open=FIELD["open"], start="2027-06-29T10:00:00Z")
+    parts = [s["id"] for s in FIELD_PARTS] + ["field-24"]
+    share_numbers(folder, parts)
+    with open(os.path.join(folder, "field-24", "recording.json")) as f:
+        swept = json.load(f)["links"]
+    # the sweep model finds and names its own links, so they are counted as they are
+    total = {k: sum(r[k] for r in results) for k in ("extra", "ids", "idsRight", "idsWrong")}
+    return dict(FIELD, parts=parts, simulated=True, delays=[d for r in results for d in r["delays"]],
+                real=sum(r["real"] for r in results) + len(FIELD_FLIGHTS),
+                found=sum(r["found"] for r in results) + len(swept), **total)
+
+
 def main(folder, wanted):
-    jobs = [(folder, i) for i, s in enumerate(SCENARIOS) if not wanted or s["id"] in wanted]
+    from owrx.linkmonitor import sweep_session
+    sessions = SCENARIOS + FIELD_PARTS
+    jobs = [(folder, i) for i, s in enumerate(sessions) if not wanted or s["id"] in wanted or
+            (s in FIELD_PARTS and "field" in wanted)]
     with Pool(min(4, os.cpu_count() or 1)) as pool:
         results = pool.map(run, jobs, chunksize=1)
-    from owrx.linkmonitor import sweep_session
+    parts = [r for r in results if r["id"].startswith("field-")]
+    results = [r for r in results if r not in parts]
+    if parts:
+        results.insert(0, field(folder, parts))
     results.append(sweep_session.build(folder))     # the 2.4 GHz ExpressLRS identification session
     with open(os.path.join(folder, "index.json"), "w") as f:
         json.dump(results, f, indent=1)

@@ -39,9 +39,9 @@ def _bin(frequency):
     return int(round((frequency - (CENTRE - SPAN / 2)) / SPAN * BINS))
 
 
-def _tiles(folder, detections, sweeper):
+def _tiles(folder, detections, sweeper, seconds):
     """A waterfall of the swept band: noise dark, the window faint, hops bright."""
-    rows = int(SECONDS / FINE)
+    rows = int(seconds / FINE)
     fine = np.zeros((rows, BINS), np.uint8)
     window_bins = int(round(sweeper.windows[0][1] - sweeper.windows[0][0]) / SPAN * BINS)
     for r in range(rows):
@@ -62,49 +62,52 @@ def _tiles(folder, detections, sweeper):
     return out
 
 
-def build(site):
-    folder = os.path.join(site, "elrs24")
+def build(site, name="elrs24", flights=FLIGHTS, seconds=SECONDS, **about):
+    folder = os.path.join(site, name)
     os.makedirs(folder, exist_ok=True)
     sweeper = Sweeper(dwell=0.04, retune=0.008, miss=0.15, seed=11)
     detections, links, events, states = [], [], [], []
     rng = np.random.default_rng(11)
     registered = [t["uid"] for t in TEAMS]
-    for i, flight in enumerate(FLIGHTS, 1):
+    for i, flight in enumerate(flights, 1):
         team = TEAMS[flight["team"]]
         link = Elrs24Link(team["uid"], flight["rate"], flight["start"], flight["stop"], flight["level"], flight["ppm"])
-        packets = link.packets(SECONDS, rng)
+        packets = link.packets(seconds, rng)
         dets = sweeper.detections(packets)
         for t, ch in dets:
-            detections.append((t, ch, i))
+            # a stray reading while the link is silent is noise, not the link
+            detections.append((t, ch, i if flight["start"] <= t <= flight["stop"] else -1))
         got = Tracker(registered, need=8).identify(dets)
         found_at = got[2] if got else flight["start"] + 3.0
+        found_at = max(found_at, flight["start"] + 0.5)     # not before the link itself is reported
         label = "%s \u00b7 %s" % (":".join("%02x" % b for b in team["uid"]), team["name"]) if got else None
         links.append({
             "number": i, "kind": "ExpressLRS 2.4 GHz", "detail": flight["rate"],
-            "first": round(flight["start"], 2), "found": round(found_at, 2), "last": round(flight["stop"], 2),
-            "active": True, "packets": len(dets), "low": int(BAND[0]), "high": int(BAND[1]),
+            "first": round(flight["start"], 2), "found": round(flight["start"] + 0.5, 2), "last": round(flight["stop"], 2),
+            "active": True, "packets": sum(flight["start"] <= t <= flight["stop"] for t, _ in dets), "low": int(BAND[0]), "high": int(BAND[1]),
             "network": None, "identified": round(found_at, 2) if got else None, "idLabel": label,
         })
         events.append({"kind": "started", "t": round(flight["start"], 2), "raised": round(flight["start"] + 0.5, 2), "link": i})
         if got:
             events.append({"kind": "identified", "t": round(found_at, 2), "raised": round(found_at, 2), "link": i, "label": label})
-        if flight["stop"] < SECONDS - 1:
+        if flight["stop"] < seconds - 1:
             events.append({"kind": "stopped", "t": round(flight["stop"], 2), "raised": round(flight["stop"] + 3, 2), "link": i})
     detections.sort()
-    for q in np.arange(0.25, SECONDS, 0.25):
-        active = [[fl_i, round(FLIGHTS[fl_i - 1]["level"] + 0.0, 1), 0]
-                  for fl_i in (1, 2) if FLIGHTS[fl_i - 1]["start"] <= q < FLIGHTS[fl_i - 1]["stop"]]
+    for q in np.arange(0.25, seconds + 0.01, 0.25):
+        active = [[i, round(flight["level"] + 0.0, 1), 0]
+                  for i, flight in enumerate(flights, 1) if flight["start"] <= q < flight["stop"]]
         states.append([round(float(q), 2), 0.0, active])
-    levels = _tiles(folder, detections, sweeper)
+    levels = _tiles(folder, detections, sweeper, seconds)
     about = {
-        "id": "elrs24", "title": "ExpressLRS at 2.4 GHz, identified by ID",
+        "id": name, "title": "ExpressLRS at 2.4 GHz, identified by ID",
         "about": "The receiver sweeps a 20 MHz window across the 80 MHz band, so it hears only part of it at a time. "
                  "Two teams fly in turn. Each link's four-byte ExpressLRS ID is worked out from its hop pattern and "
                  "matched to the registered team, within about two seconds. The first two bytes of the six-byte bind "
                  "phrase are never transmitted, so four bytes are the whole on-air identity.",
-        "centre": CENTRE, "span": SPAN, "bins": BINS, "seconds": SECONDS, "open": 2.0,
+        "centre": CENTRE, "span": SPAN, "bins": BINS, "seconds": seconds, "open": 2.0,
         "start": "2027-06-29T11:00:00Z", "simulated": True, "sweep": True,
         "teams": [{"name": t["name"], "id": ":".join("%02x" % b for b in t["uid"])} for t in TEAMS],
+        **about,
     }
     data = dict(about, countsPerDb=COUNTS_PER_DB, levels=levels, links=links, events=events, states=states)
     with open(os.path.join(folder, "recording.json"), "w") as f:

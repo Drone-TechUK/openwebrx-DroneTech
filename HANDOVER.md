@@ -66,23 +66,28 @@ raw 8-bit I/Q  →  Spectrum (FFT + noise floor)  →  PacketFinder (bursts → 
 | `monitor.py` | `Monitor` ties Spectrum + PacketFinder + LinkTracker together. |
 | `history.py` | Waterfall as greyscale PNG tiles at three zoom levels. |
 | `scenarios.py`, `sweep_session.py`, `recording.py`, `publish.py` | Build the simulated viewer sessions and write recordings the page can open. |
-| `test/linkmonitor/` | 44 tests, all passing. `accuracy.py` / `shared_ids.py` are measurement harnesses. |
+| `test/linkmonitor/` | 47 tests, all passing. `accuracy.py` / `shared_ids.py` are measurement harnesses. |
 
 ### Frontend (`htdocs/monitor/`)
 
-`index.html` + `monitor.css` + `monitor.js`. Already present and relevant to the
-UI request:
+`index.html` + `monitor.css` + `monitor.js`, laid out as asked on 2026-12-28:
 
-- A **persistent link list** (`#links`), one row per link keyed by link number,
-  created when first seen and kept thereafter.
-- Each row shows a colour swatch, `Link N`, kind + detail, the ID (SiK network ID
-  or ExpressLRS `idLabel`), frequency range, a "seen since…/…to…" stamp, live
-  strength in dB, and a packet-activity strip.
-- **On-air vs off-air is already modelled:** `row.classList.toggle("off", !here)`
-  greys a row when the link has no current packets; full colour when active.
+- **One waterfall per band, stacked:** 433 MHz, 868–915 MHz and 2.4 GHz. They share
+  one clock (pause, speed, marks), but each has its own zoom, scroll and "Back to
+  live" (`class Band`). `size()` shares the height of the window between them. A band
+  without a receiver in the session is a thin "Not monitored" row.
+- **Sidebar**, shown or hidden from the header, with two tabs: **Link List** and
+  **Timeline**. The Link List has one row per link, grouped by band: colour, kind,
+  ID, range, times, strength and a packet strip. A row stays when its link goes off
+  the air, greyed (`.off`).
+- **Notifications** float over the page as toasts (`raise()`), so nothing moves. The
+  Notifications switch turns them and their sound off; the Timeline still records
+  everything. The switch, the tab and the sidebar are remembered in the browser.
 - Events rendered: `present`, `started`, `stopped`, `resumed`, `identified`,
-  `shared-id`, `noise-up/down`, `brief`.
-- Waterfall zoom (whole session → single packet), pause/scrub, marks, CSV export.
+  `shared-id`, `noise-up/down`, `brief`. CSV export of both tabs.
+- A session is one recording, or several with `parts` in `index.json` (see `FIELD` in
+  `scenarios.py`). `recording.share_numbers` gives the bands one list of link numbers.
+  A live version needs the same: one source of numbers for all the trackers.
 
 ### What is committed on `dronetech`
 
@@ -105,7 +110,7 @@ still uncommitted — it has since landed):
   the live path handles the 868 band, which fits one receiver window. Bringing
   2.4 GHz identification into the live monitor (sweeping + stitching across
   windows, and separating simultaneous links) is still open.
-- The whole frontend and 44 passing tests.
+- The whole frontend and 47 passing tests.
 
 **"Live" means the code path, not a receiver.** Nothing connects the monitor to a
 radio yet: it has only been fed simulated samples. At 2.4 GHz, `elrs24.py` starts
@@ -125,6 +130,11 @@ and two links on the air at once are not separated (0 of 12 trials named either)
   every ID uses at the same place, so three channels in view never gave an ID.
 - **Unfamiliar widths.** Packets that fitted no known width vanished without a trace.
   They are now listed as `Unknown`.
+- **SiK links that switch off.** Other links' packets that landed on the silent
+  link's next channel kept it "on the air", so it never went grey and its return
+  looked like a clash. Only a packet that opens a window on time now proves that a
+  link is still there (`HopLink.take`). A returning link is also compared again once
+  its ID is known, as for ExpressLRS.
 - **Row of a link that is away.** It was missing from the viewer until the link
   returned. It now stays, greyed.
 

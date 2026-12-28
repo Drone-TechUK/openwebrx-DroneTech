@@ -24,7 +24,8 @@ def follow(centre, sources, seconds, rate=6500000, seed=1, **options):
     monitor = Monitor(centre, rate, **options)
     sent = Scene(centre, sources, seconds, rate, seed=seed).packets
     heard = [Packet(t, t + length, f, sources[i].width, level, not any(
-        j != i and s < t + length and t < s + long and abs(f - g) < 500e3 for s, long, g, _, j in sent[max(0, n - 6):n + 7]))
+        j != i and s < t + length and t < s + long and abs(f - g) < (sources[i].width + sources[j].width) / 2 + 30e3
+        for s, long, g, _, j in sent[max(0, n - 6):n + 7]))
         for n, (t, length, f, level, i) in enumerate(sent)]
     for block in range(int(seconds * 4)):
         monitor.track([p for p in heard if block <= p.end * 4 < block + 1], 0.25)
@@ -162,6 +163,25 @@ class ReturningLinkTest(TestCase):
         self.assertEqual({p.link for p in monitor.packets if p.link}, {1})
         self.assertEqual({n for _, _, links in monitor.states for n, _, _ in links}, {1})
         self.assertEqual(link.count, sum(p.link == 1 for p in monitor.packets))
+
+    def test_a_sik_link_is_recognised_by_its_id_if_not_at_first_sight(self):
+        # sometimes too little of the hop order is heard at first to compare it, so the ID settles it later
+        late = 0
+        for seed in (5, 7, 24, 35):
+            monitor = follow(433920000, [SikLink(103, LOW, duty=10, ppm=-3), SikLink(61, LOW, 0, 9, duty=10, ppm=7),
+                                         SikLink(61, LOW, 15, duty=10, ppm=7)], 24, rate=2400000, seed=seed)
+            self.assertEqual(sorted(x.network for x in monitor.tracker.links), [61, 103], seed)
+            self.assertIn("resumed", kinds(monitor), seed)
+            late += "started" in kinds(monitor)
+        self.assertGreater(late, 0)     # or this no longer tests what it says
+
+    def test_a_link_switched_off_stops_though_others_carry_on(self):
+        for seed in range(8):
+            monitor = follow(433920000, [SikLink(n, LOW, duty=10, ppm=n % 9) for n in (77, 142, 310)] +
+                             [SikLink(61, LOW, 0, 8, duty=10)], 20, rate=2400000, seed=seed)
+            link, = [x for x in monitor.tracker.links if not x.active]
+            self.assertAlmostEqual(link.last, 8, delta=0.5, msg=str(seed))
+            self.assertLess(max(p.end for p in monitor.packets if p.link == link.number), 8.5, seed)
 
     def test_a_link_recognised_late_moves_back_to_its_row(self):
         # with 3 of 13 channels in view the ID takes seconds, so the alert goes out first
