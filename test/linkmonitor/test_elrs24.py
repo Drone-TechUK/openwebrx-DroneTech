@@ -4,6 +4,7 @@ from unittest import TestCase
 
 import numpy as np
 
+from owrx.linkmonitor import elrs
 from owrx.linkmonitor.links import ELRS_24_MODES, Elrs24Link as Heard
 from owrx.linkmonitor.monitor import RATE_24, SLICE_24, Monitor
 from owrx.linkmonitor.packets import Packet, PacketFinder, Spectrum
@@ -38,8 +39,8 @@ def listen(sources, seconds, seed=1):
 
 class FromRawSamplesTest(TestCase):
     def test_three_links_of_one_type_flying_together(self):
-        monitor = listen([Elrs24Link(AQUILA, ppm=6), Elrs24Link(KESTREL, start=0.4, ppm=-8, ground_db=26),
-                          Elrs24Link(FALCON, start=0.8, ppm=2, ground_db=33), WiFi(6, 0.05, 18)], 2.6)
+        monitor = listen([Elrs24Link(AQUILA, ppm=6, release=3), Elrs24Link(KESTREL, start=0.4, ppm=-8, ground_db=26, release=4),
+                          Elrs24Link(FALCON, start=0.8, ppm=2, ground_db=33, release=3), WiFi(6, 0.05, 18)], 2.6)
         links = monitor.tracker.links
         self.assertEqual([(x.name, x.team) for x in links],
                          [("2.4-ELRS-1", "Aquila"), ("2.4-ELRS-2", "Kestrel"), ("2.4-ELRS-3", "Falcon")])
@@ -95,17 +96,39 @@ class SeparationTest(TestCase):
         self.assertEqual((link.detail, link.first), ("LoRa 100 Hz", heard[0].start))
         self.assertNotIn(stray, mine)
 
+    def test_a_registered_radio_is_named_whatever_release_it_runs(self):
+        for release in elrs.RELEASES:
+            for mode in ("LoRa 250 Hz", "FLRC 500 Hz", "LoRa 50 Hz"):
+                with self.subTest(release=release, mode=mode):
+                    link, = hear([Elrs24Link(KESTREL, mode, ppm=5, release=release)], 6, teams=TEAMS).tracker.links
+                    self.assertEqual((link.team, link.release), ("Kestrel", release))
+
     def test_a_chance_match_that_repeats_is_not_evidence(self):
         # a link heard at only a few places in its hop order, round after round
         link = Heard(1, 0.0, ELRS_24_MODES[4], 0.0, 0.0)
         link.known_turn = 0
-        right = Heard.sequence(AQUILA)
+        right = elrs.hop_order(AQUILA, 80, elrs.LATEST)
         spots = [s for s in range(240) if 39 <= right[s] <= 58 and right[s] != 40][:5]
         for round_ in range(6):
             for spot in spots:
                 n = (round_ * 240 + spot) * 4
                 link.recent += [(n + i, right[spot], (n + i) * 0.004) for i in range(4)]
         self.assertIsNone(link.identify(TEAMS))
+
+    def test_the_ends_of_packets_that_wifi_cut_in_two_are_not_another_link(self):
+        monitor = hear([Elrs24Link(FALCON, "LoRa 150 Hz", ppm=6)], 5, teams=TEAMS)
+        link, = monitor.tracker.links
+        order, begun, ends = link.order, link.origin, []
+        for k in range(1, 1200):
+            channel = order[link.spot(link.n + k, link.turn())]
+            if 39 <= channel <= 58 and k % 9 == 0:
+                end = begun + k * link.interval + link.length
+                ends.append(Packet(end - 0.0008, end, 2400.4e6 + channel * 1e6, 1e6, 25, True, True))
+        self.assertGreater(len(ends), 20)
+        self.assertTrue(all(link.owns(p) for p in ends))
+        # but not the same thing on another channel, or outside the link's own packets
+        self.assertFalse(any(link.owns(Packet(p.start, p.end, p.frequency + (1e6 if p.frequency < 2450e6 else -1e6), 1e6, 25, True, True)) for p in ends))
+        self.assertFalse(any(link.owns(Packet(p.start + 0.0006, p.end + 0.0004, p.frequency, 1e6, 25, True, True)) for p in ends))
 
     def test_an_unregistered_link_is_listed_without_a_name(self):
         link, = hear([Elrs24Link(STRANGER)], 12, teams=TEAMS).tracker.links

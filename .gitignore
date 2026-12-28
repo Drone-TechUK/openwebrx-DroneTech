@@ -3,3 +3,5 @@
 tags
 .idea
 packages
+# the real list of teams' radio IDs is private
+/teams*.csv

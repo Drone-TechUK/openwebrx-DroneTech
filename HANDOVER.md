@@ -60,12 +60,13 @@ raw 8-bit I/Q  →  Spectrum (FFT + noise floor)  →  PacketFinder (bursts → 
 | `packets.py` | `Spectrum` (power per bin, tracks the noise floor) and `PacketFinder` (joins bins/rows above noise into `Packet{start,end,frequency,width,level,clean,begins}`). **Fully protocol-agnostic** — this is the layer that already works for *any* burst. |
 | `links.py` | `LinkTracker` groups packets into links. Link classes: `HopLink` (SiK telemetry), `ElrsLink` (ExpressLRS 868), `Elrs24Link` (ExpressLRS 2.4 GHz), `FixedLink` (unknown fixed-frequency), `UnknownLink` (repeated packets of a width no known type uses: listed, not counted apart). Each has `form()`, `matches()`, `take()`, `same_radio()`, `identify()`. |
 | `sik.py` | SiK hop maths: hop table from a network ID, and `network_id()` — recovering the ID from the observed hop order (no packet read). Warns when two pairs share one ID. |
-| `elrs.py` | ExpressLRS FHSS maths: hop block/sequence from a 4-byte UID seed, `match_offset()` (phase-agnostic hop-pattern match against registered IDs), `recover_seed()` (offline search). |
+| `elrs.py` | ExpressLRS FHSS maths: hop block/sequence from a 4-byte UID seed in each release (`RELEASES`), `match_offset()` (phase-agnostic hop-pattern match against registered IDs), `recover_seed()` (offline search). |
+| `teams.py` | Reads the list of registered radios from a CSV file, and refuses it if an ID could put a wrong name on a link. `example-teams.csv` is the list the simulation uses. |
 | `simulator.py` | Generates the raw 8-bit I/Q `rtl_sdr` would write (`SikLink`, `ElrsLink`, `Elrs24Link`, `Hopper`, `KeyFob`, `WiFi`, `NoiseBurst`, `Scene`), and the same from a HackRF at 20 MS/s. Firmware-faithful hop orders/timing; strengths/fading are modelled. |
 | `monitor.py` | `Monitor` ties Spectrum + PacketFinder + LinkTracker together. |
 | `history.py` | Waterfall as greyscale PNG tiles at three zoom levels. |
 | `scenarios.py`, `recording.py`, `publish.py` | Build the simulated viewer sessions and write recordings the page can open. |
-| `test/linkmonitor/` | 68 tests, all passing. `accuracy.py` (raw samples), `field24.py` (many random 2.4 GHz fields, quickly) and `shared_ids.py` are measurement harnesses. |
+| `test/linkmonitor/` | 87 tests, all passing. `accuracy.py` (raw samples), `field24.py` (many random 2.4 GHz fields, quickly) and `shared_ids.py` are measurement harnesses. |
 
 ### Frontend (`htdocs/monitor/`)
 
@@ -122,10 +123,33 @@ still uncommitted — it has since landed):
   staying anonymous.
 - **2.4 GHz ExpressLRS** is detected, counted and named live by `Elrs24Link`, with
   several links on the air at once. See "The 2.4 GHz detector" below.
-- The whole frontend and 68 passing tests.
+- **Team list from a file** (`teams.py`), used by the simulation. See "Naming teams" below.
+- The whole frontend and 87 passing tests.
 
 **"Live" means the code path, not a receiver.** Nothing connects the monitor to a
 radio yet: it has only been fed simulated samples.
+
+### Naming teams (2026-12-28)
+
+- **One UID has a different hop order in each major release of ExpressLRS.** The firmware
+  mixes a version number into the seed (`OTA_VERSION_ID`: none in 2.x, 3 in 3.x, 4 in 4.x),
+  and 3.x also puts the sync channel one above the middle channel. Until this was found,
+  the monitor could name only 2.x radios, and the simulation hid it by leaving the version out.
+- `elrs.RELEASES` holds both facts. `identify` tries every release, so a team does not have
+  to say which it runs, and an update does not cost it its name.
+- **Checked against the firmware itself:** its own `FHSSrandomiseFHSSsequence()`, compiled from
+  2.5.2, 3.0.0, 3.3.2, 3.6.4, 4.0.0 and 4.1.0, gives the same order as `hop_order()` for 200
+  random IDs in each. `test_elrs.py` keeps some of its output. The 2.4 GHz packet timings are
+  the same from 3.0 to 4.1. In 2.x the 500 Hz and 50 Hz packets are longer, so those two
+  modes are not recognised.
+- **Team list:** `python3 -m owrx.linkmonitor.teams LIST.csv` checks one, and
+  `Monitor(teams=teams.load("LIST.csv"))` uses it. The whole list is refused if two teams share
+  an ID, or have IDs that hop alike (`elrs.alike`), or if a SiK ID is 25 or above 499. Nothing
+  loads the list by itself yet, because nothing runs the monitor on a real receiver yet.
+- If a shared ID reaches `LinkTracker` some other way, the link shows both names. ID 25 names nobody.
+- **The real list is private.** `.gitignore` covers `teams*.csv` in the top folder.
+- 868 MHz naming now uses the odds of a chance match instead of a fixed margin over the
+  runner-up. In the 2.4 MHz view, 100% are named within 10 s (81% before), with no wrong names.
 
 ### The 2.4 GHz detector (2026-12-28)
 
@@ -151,11 +175,16 @@ It stays on one 20 MHz slice, as agreed, and the earlier sweeping model
   link registered, every mode mixed, Wi-Fi at 0, 10 and 30%): 2 to 12 links counted correctly
   in 96–100% of fields, and 99–100% named. No wrong names, no false clashes. Up to 5 links are
   reported within 2 s in 98–100% of fields, 8 and 12 in 86–100%.
+  Repeated with releases 3 and 4 mixed (210 fields): 92–100% counted correctly, 99–100% named, and again
+  no wrong names or false clashes.
 - **Measured, the hardest case** (all links unregistered and in one mode): 3 links 99%, 4
   links 97%, 6 links about 90%, 8 links about 83%. Most errors are one too few.
 - `field24.py` skips the raw samples, so it is only as good as its model of the packet
   finder. Its error rates were measured on raw samples. Full 90 s raw recordings showed
   faults that an earlier, kinder version of it had missed, so build those too.
+- **Packets cut in two.** A Wi-Fi burst can split a packet, and the last part looks like a short
+  packet of its own. Enough of them alike once made a false `2.4-UNK` row. `owns` now gives a
+  link any piece that lies within one of its packets, on the right channel.
 - **Evidence for an ID** is the number of *different places* in the hop order that agree. The
   order repeats, so counting hops instead once gave a link a wrong name.
 - **Limits:** *unregistered* links in step, within about 12 µs, show as one until they drift
@@ -180,6 +209,8 @@ It stays on one 20 MHz slice, as agreed, and the earlier sweeping model
   two links at once (`_tells_apart`). Later the same day: and only if registered.
 - **ExpressLRS ID in a narrow view.** `match_offset` counted the sync channel, which
   every ID uses at the same place, so three channels in view never gave an ID.
+  At 868 MHz hops may be counted from part-way through one, so the sync channel can show up at
+  two neighbouring places. `ElrsLink.telling` allows for that.
 - **Unfamiliar widths.** Packets that fitted no known width vanished without a trace.
   They are now listed as `Unknown`.
 - **SiK links that switch off.** Other links' packets that landed on the silent
@@ -257,7 +288,8 @@ links.** Know which, and never claim certainty you do not have.
 Only when the link carries a **stable identifier the monitor can recover and
 match**:
 - **ExpressLRS** with a **registered** UID — the 4-byte on-air ID. Same ID → same
-  link, reliable (0 false matches in testing, even against a one-byte twin).
+  link, reliable (0 false matches in testing, even against a one-byte twin). The few pairs
+  that do hop alike are refused by the team list (`elrs.alike`).
 - **SiK** network ID — recovered from the hop order. Reliable **except** for the
   non-uniqueness problem below.
 - Open protocols (FrSky ACCST, FlySky, HoTT) **once Layer C is built** and the ID
@@ -411,7 +443,7 @@ cybersecurity tasks."* The work then completed on 4.8 with all tests passing.
 - **Repo:** `github.com/Drone-TechUK/openwebrx-dronetech`, branch `dronetech`.
 - **Firmware the maths follows:** SiK (`github.com/ArduPilot/SiK`: `tdm.c`,
   `freq_hopping.c`), ExpressLRS (`github.com/ExpressLRS/ExpressLRS`: `OTA.cpp`
-  `OtaGetUidSeed`, `FHSS.cpp`). Open-protocol hop↔ID references:
+  `OtaGetUidSeed`, `FHSS.cpp`; before 4.1 the seed is in `common.cpp`). Open-protocol hop↔ID references:
   `github.com/pascallanger/DIY-Multiprotocol-TX-Module`.
 - **The ExpressLRS 4-of-6-byte fact:** the 6-byte bind-ID is an MD5 of the bind
   phrase; the firmware seeds the hop order from bytes [2..5] and the receiver's
@@ -421,4 +453,5 @@ cybersecurity tasks."* The work then completed on 4.8 with all tests passing.
   specification", "RF link monitor: getting started guide", and the live
   simulation. Reconcile this handover with the plan/spec doc.
 - **Run the sims:** `python3 -m owrx.linkmonitor.scenarios SITE/recordings [session ...]` then
-  `python3 -m owrx.linkmonitor.publish SITE`; tests: `python3 -m unittest discover test`.
+  `python3 -m owrx.linkmonitor.publish SITE`; team list:
+  `python3 -m owrx.linkmonitor.teams LIST.csv`; tests: `python3 -m unittest discover test`.

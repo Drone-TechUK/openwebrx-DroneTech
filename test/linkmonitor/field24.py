@@ -66,7 +66,7 @@ def hear(sources, seconds, seed=1, teams=(), centre=SLICE_24, loss=0.05):
 
 
 def trial(job):
-    """`count` links in random modes, the last switched on after six seconds and not registered."""
+    """`count` links in random modes and releases, the last switched on after six seconds and not registered."""
     count, load, seed = job
     rng = np.random.default_rng(seed)
 
@@ -75,7 +75,8 @@ def trial(job):
 
     teams = [("Team %d" % i, uid()) for i in range(30)]
     links = [Elrs24Link(teams[i][1] if i < count - 1 else uid(), str(rng.choice(list(ELRS_24))), 6.0 if i == count - 1 else
-                        rng.uniform(0, 0.5), ppm=rng.uniform(-10, 10), ground_db=rng.uniform(18, 36)) for i in range(count)]
+                        rng.uniform(0, 0.5), ppm=rng.uniform(-10, 10), ground_db=rng.uniform(18, 36),
+                        release=int(rng.choice((3, 4)))) for i in range(count)]
     monitor = hear(links + [WiFi(c, load, 20) for c in (1, 6, 11)] * (load > 0), 13, seed, teams)
     active = [x for x in monitor.tracker.links if x.active]
     named = Counter(x.uid4 for x in active if getattr(x, "uid4", None))

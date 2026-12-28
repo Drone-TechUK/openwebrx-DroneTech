@@ -380,7 +380,7 @@ class ElrsLink(Link):
         self.hop_interval = ELRS_HOP.get(rate, 4)
         self.reference = first
         self.hops = {}
-        self.uid4, self.identified = None, None
+        self.uid4, self.release, self.identified = None, None, None
 
     def take(self, packet):
         super().take(packet)
@@ -412,9 +412,18 @@ class ElrsLink(Link):
         return False
 
     def heard(self):
-        """The hops heard so far, as arrays of hop numbers and channels, without the sync channel."""
-        pairs = [(hop, max(v, key=v.get)) for hop, v in self.hops.items()]
-        pairs = [(hop, ch) for hop, ch in pairs if ch != self.BAND[2] // 2]
+        """The hops heard so far, as arrays of hop numbers and channels, without the sync channels."""
+        return self.telling([(hop, max(v, key=v.get)) for hop, v in self.hops.items()])
+
+    def telling(self, pairs):
+        # Every ID has the sync channel at the same place, so it says nothing. Which channel that is
+        # depends on the release, but only the sync channel comes round at one place in every block:
+        # or at two next to each other, if the count of hops started part-way through one.
+        count = self.BAND[2]
+        for channel in elrs.sync_channels(count):
+            places = Counter(hop % count for hop, ch in pairs if ch == channel)
+            if places and max(n + places[(place + 1) % count] for place, n in list(places.items())) > 0.7 * sum(places.values()):
+                pairs = [(hop, ch) for hop, ch in pairs if ch != channel]
         return np.array(pairs, int).reshape(-1, 2).T
 
     def same_pattern(self, other, need=12):
@@ -521,7 +530,7 @@ class Elrs24Link(ElrsLink):
         self.known_turn = None
         self.learning = None    # the packet number from which the hop order was learned
         self.order, self.trust = {}, {}         # the channel at each place in the hop order
-        self.uid4, self.identified = None, None
+        self.uid4, self.release, self.identified = None, None, None
 
     @classmethod
     def on_grid(cls, frequency):
@@ -587,12 +596,19 @@ class Elrs24Link(ElrsLink):
         return True
 
     def owns(self, packet):
-        """True if this link was due to send about then and there: a packet that ran into another, or was timed badly."""
-        n, late = self.place(packet)
+        """True if this link was sending about then and there.
+
+        The packet ran into another, or was timed badly. Or it is only the last part of
+        one: a burst of Wi-Fi can cut a packet in two.
+        """
         turn = self.turn()
-        if turn is None or not packet.begins or abs(late) > self.ASTRAY:
+        if turn is None or not packet.begins:
             return False
-        spot, channel = self.spot(n, turn), self.on_grid(packet.frequency)
+        steps = int((packet.start - self.origin + self.ASTRAY) // self.interval)
+        due = self.origin + steps * self.interval
+        if packet.start > due + self.ASTRAY and packet.end > due + self.length + self.SLACK:
+            return False
+        spot, channel = self.spot(self.n + steps, turn), self.on_grid(packet.frequency)
         return channel is not None and self.order.get(spot) == channel and self.trust[spot] >= 2
 
     def take(self, packet):
@@ -652,41 +668,42 @@ class Elrs24Link(ElrsLink):
         return [(hop, max(c, key=c.get)) for hop, c in hops.items()]
 
     def heard(self):
-        pairs = [(hop, ch) for hop, ch in self.pairs() if ch != self.BAND[2] // 2]
-        return np.array(pairs, int).reshape(-1, 2).T
+        return self.telling(self.pairs())
 
     def identify(self, teams, need=8):
-        """The registered ID whose hop order these packets follow: (ID, hops that agree, phase), or None.
+        """The registered ID whose hop order these packets follow: (ID, hops that agree, phase, release), or None.
 
-        Each ID is tried at every phase. It must explain a good share of what was
-        heard, not all of it: two links in step look like one at first. Naming
-        one of them fixes its hop order, and the other's packets no longer fit.
+        Each ID is tried at every phase, in every release of ExpressLRS. It must explain
+        a good share of what was heard, not all of it: two links in step look like one at
+        first. Naming one of them fixes its hop order, and the other's packets no longer fit.
         """
         if self.uid4 is not None:
             return None
-        # every ID has the sync channel at the same place, so it says nothing
-        packets = [(n, ch) for n, ch, _ in list(self.recent)[-160:] if ch != self.BAND[2] // 2]
-        if len(packets) < need:
+        packets = [(n, ch) for n, ch, _ in list(self.recent)[-160:]]
+        if len(packets) < need or not teams:
             return None
-        n, heard = np.array(packets).T
-        period, best = elrs.sequence_count(self.BAND[2]), (0,)
+        count = self.BAND[2]
+        best = (0,)
         for turn in range(self.hop_interval):
-            spots = (np.arange(period)[:, None] + (n - turn) // self.hop_interval) % period
-            for _, uid in teams:
-                agree = (np.array(self.sequence(uid))[spots] == heard).sum(axis=1)
-                if agree.max() > best[0]:
-                    best = int(agree.max()), uid, int(agree.argmax()), turn
+            heard = Counter(((n - turn) // self.hop_interval, ch) for n, ch in packets)
+            fits = elrs.agreements(heard, count, [uid for _, uid in teams])
+            if fits.max() > best[0]:
+                best = (int(fits.max()), turn) + tuple(int(x) for x in np.unravel_index(fits.argmax(), fits.shape))
         if not best[0]:
             return None
+        _, turn, who, which, phase = best
+        uid, release = teams[who][1], list(elrs.RELEASES)[which]
+        order, period = elrs.hop_order(uid, count, release), elrs.sequence_count(count)
+        sequence = order.tolist()
+        n, heard = np.array(packets).T
+        telling = heard != elrs.sync_channel(count, release)
         # Packets of one hop come together, and the order repeats. So the evidence is how many
         # different places in it agree: one coincidence that comes round again proves no more.
-        spots = (best[2] + (n - best[3]) // self.hop_interval) % period
-        fits = np.array(self.sequence(best[1]))[spots] == heard
-        agreeing = len(set(spots[fits].tolist()))
-        if agreeing < max(need, 0.35 * len(set(spots.tolist()))):
+        spots = (phase + (n - turn) // self.hop_interval) % period
+        agreeing = len(set(spots[(order[spots] == heard) & telling].tolist()))
+        if agreeing < max(need, 0.35 * len(set(spots[telling].tolist()))):
             return None
-        _, uid, phase, self.known_turn = best
-        sequence = self.sequence(uid)
+        self.known_turn = turn
         self.order = {spot: sequence[(phase + spot) % period] for spot in range(period)}
         self.trust = dict.fromkeys(self.order, 6)
         # drop what another link in step with this one sent, and keep to this one's beat
@@ -701,15 +718,7 @@ class Elrs24Link(ElrsLink):
             self.recent = deque(kept, self.KEPT)
             self.n = kept[-1][0]
             self.origin = beat + self.n * self.interval
-        return uid, agreeing, phase
-
-    _sequences = {}
-
-    @classmethod
-    def sequence(cls, uid):
-        if uid not in cls._sequences:
-            cls._sequences[uid] = elrs.fhss_sequence(elrs.uid_seed(uid), cls.BAND[2])
-        return cls._sequences[uid]
+        return uid, agreeing, phase, release
 
     @classmethod
     def form(cls, pool, number, now):
@@ -833,12 +842,19 @@ class LinkTracker:
         self.low, self.high = low, high
         # working out an ID says something about who is transmitting: get consent
         self.network_ids = network_ids
-        # registered links, as (name, ID): four bytes for ExpressLRS, a number for a SiK network
-        self.teams = [(name, uid) for name, uid in teams if not isinstance(uid, int)]
-        self.networks = {uid: name for name, uid in teams if isinstance(uid, int)}
+        # Registered links, as (name, ID): four bytes for ExpressLRS, a number for a SiK network.
+        # `teams.load` refuses an ID that two teams share. If one gets here all the same, both are named.
+        owners = defaultdict(list)
+        for name, uid in teams:
+            if name not in owners[uid]:
+                owners[uid].append(name)
+        self.teams = [(" or ".join(names), uid) for uid, names in owners.items() if not isinstance(uid, int)]
+        # any radio may be on the factory setting, so it names nobody
+        self.networks = {uid: " or ".join(names) for uid, names in owners.items()
+                         if isinstance(uid, int) and uid != sik.FACTORY_ID}
         self.checked, self.warned, self.seen = 0.0, set(), set()
         # IDs heard from two links at once, or registered by two teams
-        self.shared = {uid for uid, n in Counter(uid for _, uid in teams).items() if n > 1}
+        self.shared = {uid for uid, names in owners.items() if len(names) > 1}
         self.links, self.pool, self.events = [], [], []
         self.number = 0
         # names count from 1 for each protocol; `names` also keeps those of links that have since been joined
@@ -973,7 +989,7 @@ class LinkTracker:
         ID that two links have used at once, only shows that the settings match.
         """
         if isinstance(link, HopLink):
-            return link.network in self.networks and link.network != sik.FACTORY_ID and link.network not in self.shared
+            return link.network in self.networks and link.network not in self.shared
         if isinstance(link, ElrsLink):
             return link.uid4 is not None and link.uid4 not in self.shared
         return False
@@ -1085,7 +1101,7 @@ class LinkTracker:
                 continue
             got = link.identify(self.teams)
             if got:
-                link.uid4 = got[0]
+                link.uid4, link.release = got[0], got[3]
                 link.team = next((name for name, uid in self.teams if uid == got[0]), None)
                 same = [x for x in self.links if x is not link and isinstance(x, ElrsLink) and x.same_radio(link)]
                 twin = next((x for x in same if x.active and x.same_beat(link)), None)

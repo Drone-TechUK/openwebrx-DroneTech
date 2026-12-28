@@ -6,7 +6,7 @@ from owrx.linkmonitor.history import History, write_png
 from owrx.linkmonitor.links import HopLink, LinkTracker
 from owrx.linkmonitor.monitor import Monitor
 from owrx.linkmonitor.packets import Packet
-from owrx.linkmonitor import sik
+from owrx.linkmonitor import elrs, sik
 from owrx.linkmonitor.simulator import ElrsLink, Hopper, KeyFob, NoiseBurst, Scene, SikLink
 
 LOW, HIGH = (433050000, 434790000), (865000000, 868000000)
@@ -234,12 +234,36 @@ class ReturningLinkTest(TestCase):
         monitor = follow(433920000, [SikLink(sik.FACTORY_ID, LOW, 0, 5, duty=10), SikLink(sik.FACTORY_ID, LOW, 10, duty=10)], 14,
                          teams=[("Osprey", sik.FACTORY_ID)])
         self.assertNotIn("resumed", kinds(monitor))
+        # any radio may be on it, so it does not name the team either
+        self.assertEqual([x.team for x in monitor.tracker.links], [None, None])
 
     def test_an_id_two_teams_registered_proves_nothing(self):
         monitor = follow(433920000, [SikLink(61, LOW, 0, 5, duty=10), SikLink(61, LOW, 10, duty=10)], 14,
                          teams=[("Osprey", 61), ("Kite", 61)])
         self.assertNotIn("resumed", kinds(monitor))
         self.assertEqual(monitor.tracker.links[1].sure, "possibly")
+        self.assertEqual({x.team for x in monitor.tracker.links}, {"Osprey or Kite"})
+
+    def test_a_spare_radio_on_its_teams_own_id_still_proves_a_return(self):
+        monitor = follow(433920000, [SikLink(61, LOW, 0, 5, duty=10), SikLink(61, LOW, 10, duty=10)], 14,
+                         teams=[("Osprey", 61), ("Osprey", 61)])
+        self.assertIn("resumed", kinds(monitor))
+
+    def test_an_868_control_link_is_named_whatever_release_it_runs(self):
+        for release in elrs.RELEASES:
+            for rate in (2400000, 6500000):
+                with self.subTest(release=release, rate=rate):
+                    link, = follow(866500000, [ElrsLink(self.AQUILA, 100, release=release)], 9, rate=rate, teams=self.TEAMS).tracker.links
+                    self.assertEqual((link.team, link.release), ("Aquila", release))
+
+    def test_an_unregistered_868_control_link_that_returns_is_likely_in_every_release(self):
+        # whichever packet of a hop is heard first: the hops are counted from there
+        for release in elrs.RELEASES:
+            for seed in range(5):
+                with self.subTest(release=release, seed=seed):
+                    monitor = follow(866425000, [ElrsLink((9, 8, 7, 6), 100, 0, 9, release=release),
+                                                 ElrsLink((9, 8, 7, 6), 100, 14, release=release)], 27, rate=6500000, seed=seed)
+                    self.assertEqual([x.sure for x in monitor.tracker.links], [None, "likely"])
 
     def test_an_unregistered_sik_link_that_returns_is_only_likely(self):
         monitor = follow(433920000, [SikLink(61, LOW, 0, 5, duty=10), SikLink(61, LOW, 10, duty=10)], 16)

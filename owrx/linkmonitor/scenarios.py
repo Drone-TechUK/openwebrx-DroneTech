@@ -15,6 +15,7 @@ from owrx.linkmonitor.history import History
 from owrx.linkmonitor.monitor import RATE_24, SLICE_24, Monitor
 from owrx.linkmonitor.recording import write
 from owrx.linkmonitor.simulator import Elrs24Link, ElrsLink, Hopper, KeyFob, NoiseBurst, Scene, SikLink, WiFi
+from owrx.linkmonitor.teams import load
 
 LOW = (433050000, 434790000)
 HIGH = (865000000, 868000000)
@@ -24,9 +25,10 @@ START = "2027-06-29T10:00:00Z"
 AQUILA, KESTREL = (0xA3, 0x1F, 0x4C, 0x88), (0x5C, 0xB2, 0x19, 0x40)
 FALCON, HARRIER = (0x22, 0x9D, 0xE1, 0x05), (0xF0, 0x3A, 0x77, 0xCA)
 STRANGER = (0x99, 0x44, 0xC1, 0x7B)
+# the release of ExpressLRS that each radio runs, which the monitor is not told
+RELEASE = {AQUILA: 3, KESTREL: 4, FALCON: 3, HARRIER: 3, STRANGER: 4}
 # what the teams registered: a network number for telemetry, four bytes for ExpressLRS
-TEAMS = [("Team 3 Aquila", AQUILA), ("Team 7 Kestrel", KESTREL), ("Team 1 Falcon", FALCON), ("Team 9 Harrier", HARRIER),
-         ("Team 3 Aquila", 103), ("Team 7 Kestrel", 61), ("Team 1 Falcon", 142), ("Team 9 Harrier", 310)]
+TEAMS = load(os.path.join(os.path.dirname(__file__), "example-teams.csv"))
 
 
 def sik(net_id, start=0.0, stop=1e9, air=20, ground=32, band=LOW, ppm=0.0, rate=900, crystals=None):
@@ -41,7 +43,11 @@ def high(*args, **options):
 
 
 def rc(uid, start=0.0, stop=1e9, mode="LoRa 250 Hz", ground=30, air=20, ppm=6):
-    return Elrs24Link(uid, mode, start, stop, ground_db=ground, air_db=air, ppm=ppm)
+    return Elrs24Link(uid, mode, start, stop, ground_db=ground, air_db=air, ppm=ppm, release=RELEASE[uid])
+
+
+def rc868(uid, *args, **options):
+    return ElrsLink(uid, *args, release=RELEASE[uid], **options)
 
 
 # What is on the air in each band. A band left out is empty.
@@ -55,7 +61,7 @@ SCENARIOS = [
         "433": lambda: [sik(103, air=18, ground=31, ppm=-3), sik(61, 0, 36, air=20, ground=29, ppm=7),
                         sik(61, 62, air=20, ground=29, ppm=7)],
         "868": lambda: [high(12, air=17, ground=31, ppm=5), high(77, 27, air=14, ground=28, ppm=-4),
-                        ElrsLink(HARRIER, 100, 45, 66, ground_db=31, air_db=17)],
+                        rc868(HARRIER, 100, 45, 66, ground_db=31, air_db=17)],
         "24": lambda: [rc(AQUILA, 4), rc(KESTREL, 14, 74, ground=26, ppm=-8), rc(FALCON, 40, ground=33, ppm=2)],
     },
     {
@@ -68,8 +74,8 @@ SCENARIOS = [
                         sik(205, 0, 26, air=17, ground=28, ppm=-5), sik(205, 45, air=17, ground=28, ppm=-5),
                         sik(25, 0, 38, air=21, ground=33, ppm=4), sik(25, 60, air=16, ground=27, ppm=-9, crystals=(-7, 6))],
         "868": lambda: [high(12, air=16, ground=30, ppm=5),
-                        ElrsLink(STRANGER, 100, 5, 24, ground_db=30, air_db=17, ppm=4),
-                        ElrsLink(STRANGER, 100, 52, ground_db=30, air_db=17, ppm=4)],
+                        rc868(STRANGER, 100, 5, 24, ground_db=30, air_db=17, ppm=4),
+                        rc868(STRANGER, 100, 52, ground_db=30, air_db=17, ppm=4)],
         "24": lambda: [rc(KESTREL, ground=27, ppm=-8), rc(AQUILA, 4, 30), rc(AQUILA, 48)],
     },
     {
@@ -80,8 +86,8 @@ SCENARIOS = [
                  "because radios that share an ID can pick each other up.",
         "433": lambda: [sik(25, air=21, ground=33, ppm=4), sik(142, air=15, ground=28, ppm=-6),
                         sik(25, 40, air=18, ground=27, ppm=-9, crystals=(-7, 6))],
-        "868": lambda: [ElrsLink(HARRIER, 100, 6, ground_db=31, air_db=18, ppm=-3),
-                        ElrsLink(HARRIER, 50, 50, ground_db=27, air_db=16, ppm=5)],
+        "868": lambda: [rc868(HARRIER, 100, 6, ground_db=31, air_db=18, ppm=-3),
+                        rc868(HARRIER, 50, 50, ground_db=27, air_db=16, ppm=5)],
         "24": lambda: [rc(AQUILA, 0, ppm=4), rc(KESTREL, 8, ground=28, ppm=-6), rc(KESTREL, 60, ground=25, ppm=9)],
     },
     {
@@ -117,7 +123,7 @@ SCENARIOS = [
             (142, 14, 46, 19, 30, 2), (142, 66, 1e9, 19, 30, 2), (418, 28, 60, 21, 31, 11))],
         "868": lambda: [high(n, s, e, air=a, ground=g, ppm=p) for n, s, e, a, g, p in (
             (77, 0, 1e9, 18, 31, -4), (12, 12, 34, 16, 29, 6), (12, 56, 1e9, 16, 29, 6))] + [
-            ElrsLink(HARRIER, 100, a, b, ground_db=31, air_db=17, ppm=3) for a, b in ((18, 42), (62, 1e9))],
+            rc868(HARRIER, 100, a, b, ground_db=31, air_db=17, ppm=3) for a, b in ((18, 42), (62, 1e9))],
         "24": lambda: [rc(FALCON, 6, 30, ppm=2), rc(FALCON, 56, ppm=2), rc(AQUILA, 12, 48, "LoRa 500 Hz", ground=27, ppm=-7),
                        rc(KESTREL, 24, mode="FLRC 500 Hz", ground=33, ppm=9), rc(STRANGER, 36, 64, ground=25, ppm=-2)],
     },

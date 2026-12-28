@@ -85,10 +85,10 @@ class ElrsLink:
     width = 500000
 
     def __init__(self, uid4, packet_rate=100, start=0.0, stop=1e9, ground_db=35.0, air_db=18.0,
-                 telemetry=32, ppm=0.0, version=0):
+                 telemetry=32, ppm=0.0, release=sik_elrs.LATEST):
         self.uid4, self.packet_rate, self.start, self.stop = uid4, packet_rate, start, stop
-        self.levels, self.telemetry, self.ppm, self.version = (air_db, ground_db), telemetry, ppm, version
-        self.sequence = sik_elrs.fhss_sequence(sik_elrs.uid_seed(uid4, version), ELRS_EU868[2])
+        self.levels, self.telemetry, self.ppm, self.release = (air_db, ground_db), telemetry, ppm, release
+        self.sequence = sik_elrs.hop_order(tuple(uid4), ELRS_EU868[2], release).tolist()
 
     def packets(self, end, rng):
         start_f, spread, count = ELRS_EU868
@@ -137,10 +137,11 @@ class Elrs24Link:
     kind = "ExpressLRS 2.4 GHz"
     width = 812500
 
-    def __init__(self, uid4, mode="LoRa 250 Hz", start=0.0, stop=1e9, ground_db=30.0, air_db=20.0, ppm=0.0, version=0):
+    def __init__(self, uid4, mode="LoRa 250 Hz", start=0.0, stop=1e9, ground_db=30.0, air_db=20.0, ppm=0.0,
+                 release=sik_elrs.LATEST):
         self.uid4, self.mode, self.start, self.stop, self.ppm = uid4, mode, start, stop, ppm
-        self.levels, self.version = (air_db, ground_db), version
-        self.sequence = sik_elrs.fhss_sequence(sik_elrs.uid_seed(uid4, version), ELRS_ISM24[2])
+        self.levels, self.release = (air_db, ground_db), release
+        self.sequence = sik_elrs.hop_order(tuple(uid4), ELRS_ISM24[2], release).tolist()
 
     def packets(self, end, rng):
         first, spread, _ = ELRS_ISM24
