@@ -22,9 +22,21 @@ ELRS_HOP = {200: 4, 100: 4, 50: 4, 25: 2}
 ELRS_RATES = ((200, 0.00438, 4), (100, 0.00877, 4), (100, 0.00669, 4), (50, 0.01856, 4), (25, 0.02995, 2))
 
 
+def band_code(hz):
+    """The band part of a link's name."""
+    for code, top in (("433", 800e6), ("868", 890e6), ("915", 1.2e9), ("2.4", 4e9)):
+        if hz < top:
+            return code
+    return "5.8"
+
+
 class Link:
+    CODE = "UNK"        # the protocol part of its name
+
     def __init__(self, number, kind, detail, found_at, first):
-        self.number, self.kind, self.detail = number, kind, detail
+        # the number is only used inside one monitor: people see the name, such as 433-SiK-2
+        self.number, self.name = number, None
+        self.kind, self.detail = kind, detail
         self.found_at, self.first, self.last = found_at, first, first
         self.began = first      # the first packet since it last came on the air
         self.active = True
@@ -73,6 +85,7 @@ class HopLink(Link):
     opens. Those first packets are the rhythm that tells two links apart.
     """
 
+    CODE = "SiK"
     OPENING = 0.001     # seconds from the window opening to the first packet
     SHARP = 0.0015      # seconds the first packet may stray
     EDGE = 0.005        # seconds a packet may overrun its window
@@ -351,6 +364,7 @@ class HopLink(Link):
 class ElrsLink(Link):
     """ExpressLRS on 868/915 MHz: wide chirps on a strict timetable."""
 
+    CODE = "ELRS"
     TOLERANCE = 0.0004
     HOPS = 400          # the most recent hops kept for working out the ID
 
@@ -548,6 +562,8 @@ class LinkTracker:
         self.shared = {uid for uid, n in Counter(uid for _, uid in teams).items() if n > 1}
         self.links, self.pool, self.events = [], [], []
         self.number = 0
+        # names count from 1 for each protocol; `names` also keeps those of links that have since been joined
+        self.band, self.counts, self.names = band_code((low + high) / 2), Counter(), {}
         self.raised = False
         self.pending = []
         self.brief = []
@@ -617,6 +633,8 @@ class LinkTracker:
                 kind = "resumed"
             else:
                 self.number += 1
+                self.counts[link.CODE] += 1
+                link.name = self.names[self.number] = "%s-%s-%d" % (self.band, link.CODE, self.counts[link.CODE])
                 kind = "present" if now < self.SETTLING else "started"
             began = min(p.start for p in mine)
             for p in mine:
@@ -693,10 +711,11 @@ class LinkTracker:
 
     def _carry_over(self, old, link):
         """Give a link that has come back its old number, ID and history."""
-        link.number, link.first, link.found_at = old.number, old.first, old.found_at
+        link.number, link.name, link.first, link.found_at = old.number, old.name, old.first, old.found_at
         link.count += old.count
         link.identified, link.team = getattr(old, "identified", None), old.team
-        link.compared = True
+        # the ID has settled it, so any earlier guess about this link goes
+        link.compared, link.like, link.sure, link.suspected = True, old.like, old.sure, old.suspected
         if isinstance(link, HopLink):
             link.network = old.network
         self.links.remove(old)
@@ -710,7 +729,9 @@ class LinkTracker:
         self._carry_over(old, link)
         self.links.sort(key=lambda x: x.number)
         if link.waiting and was == self.number:
-            self.number -= 1    # nobody was told about that number
+            # nobody was told about that name, so the next new link can have it
+            self.number -= 1
+            self.counts[link.CODE] -= 1
         link.waiting = None
         self.events.append({"kind": "resumed", "t": link.began, "raised": now, "link": link.number, "was": was})
 

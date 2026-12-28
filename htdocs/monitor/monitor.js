@@ -3,6 +3,7 @@
 const $ = id => document.getElementById(id);
 const BASE = "recordings/";
 const ALERTS = ["started", "noise-up", "shared-id"], FACTORY = 25;
+const PROTOCOLS = { SiK: "SiK telemetry", ELRS: "ExpressLRS", UNK: "Unknown" };
 const TOAST_SECONDS = 12, TOASTS = 3;
 // every band has a place on the page; `centre` and `span` are what it shows when nothing is receiving it
 const BANDS = [
@@ -118,7 +119,7 @@ class Band {
 
   /** Nothing receives this band: an empty waterfall, so that its place is kept. */
   blank() {
-    this.load({ blank: true, centre: this.def.centre, span: this.def.span, seconds: length, levels: [], states: [[0.25, 0, []]], events: [], links: [] }, []);
+    this.load({ blank: true, centre: this.def.centre, span: this.def.span, seconds: length, levels: [], names: {}, states: [[0.25, 0, []]], events: [], links: [] }, []);
   }
 
   /** Show the band as it is: a waterfall, a small row, or not listened to. */
@@ -154,6 +155,7 @@ class Band {
     this.buildOverview();
   }
 
+  nameOf(number) { return this.rec.names?.[number] || "Link " + number; }
   get low() { return this.rec.centre - this.rec.span / 2; }
   get shown() { return this.live ? now : Math.min(now, this.t1); }
 
@@ -222,7 +224,7 @@ class Band {
     c.imageSmoothingEnabled = false;
     if (!rec.blank) c.drawImage(buffer, 0, 0, w, h);
     // picking a link singles it out in its own band only
-    const only = focus !== null && this.byLink[focus] ? focus : null;
+    const only = focus?.band === this ? focus.number : null;
     if (colour || only !== null) {
       const scale = w / (t1 - t0);
       for (let i = firstPacket(packets, t0 - 1); i < packets.length; i++) {
@@ -235,7 +237,7 @@ class Band {
         if (wide > 26) {
           c.globalAlpha = 0.28; c.fillRect(x, y, wide, tall); c.globalAlpha = 1;
           c.lineWidth = 2; c.strokeRect(x, y, wide, tall);
-          if (wide > 60) { c.fillStyle = theme.ink; c.font = "600 13px system-ui"; c.fillText("Link " + p.link, x + 6, y - 5 > 12 ? y - 5 : y + tall + 14); }
+          if (wide > 60) { c.fillStyle = theme.ink; c.font = "600 13px system-ui"; c.fillText(this.nameOf(p.link), x + 6, y - 5 > 12 ? y - 5 : y + tall + 14); }
         } else { c.globalAlpha = 0.9; c.fillRect(x, y, wide, tall); c.globalAlpha = 1; }
       }
     }
@@ -431,7 +433,7 @@ class Band {
     }
     const l = hit && rec.links.find(x => x.number === hit.link && x.found <= now);
     tip.textContent = hit
-      ? `${l ? `Link ${l.number}, ${l.kind}` : hit.link === 0 ? "Partly outside the view" : "Not part of a link"}\n${stamp(hit.t, 3)}, ${(hit.len * 1000).toFixed(1)} ms long\n${mhz(hit.hz)} MHz, ${Math.round(hit.width / 1000)} kHz wide, ${hit.db} dB`
+      ? `${l ? `${l.name}, ${l.kind}` : hit.link === 0 ? "Partly outside the view" : "Not part of a link"}\n${stamp(hit.t, 3)}, ${(hit.len * 1000).toFixed(1)} ms long\n${mhz(hit.hz)} MHz, ${Math.round(hit.width / 1000)} kHz wide, ${hit.db} dB`
       : `${stamp(t, t1 - t0 < 6 ? 3 : 1)}\n${mhz(hz)} MHz`;
     tip.hidden = false;
     const x = e.clientX - r.left, y = e.clientY - r.top;
@@ -467,17 +469,31 @@ function clearLinks() {
   }));
   if (!watched().length) $("links").append(make("p", { className: "none", textContent: "No band is active. Tick one to listen to it." }));
 }
-function rowFor(l) {
+/** The part of a band's list that holds one protocol, made when its first link appears. */
+function groupFor(box, code) {
+  let group = box.querySelector(`[data-code="${code}"]`);
+  if (!group) {
+    const order = Object.keys(PROTOCOLS), later = [...box.querySelectorAll("[data-code]")].find(g => order.indexOf(g.dataset.code) > order.indexOf(code));
+    group = make("div", {}, make("h4", { textContent: PROTOCOLS[code] || code }));
+    group.dataset.code = code;
+    box.insertBefore(group, later || null);
+  }
+  return group;
+}
+function rowFor(l, band) {
+  // the heading above it gives the protocol, so the row adds only what differs
+  const detail = l.detail ? l.detail[0].toUpperCase() + l.detail.slice(1) : "";
   const row = make("button", { className: "link", type: "button" },
-    make("div", {}, make("div", { className: "who" }, make("i"), make("b", { textContent: `Link ${l.number}` }), make("span", { className: "state" })),
-      make("span", { className: "kind", textContent: l.kind + (l.detail ? ", " + l.detail : "") }), make("span", { className: "id" })),
+    make("div", {}, make("div", { className: "who" }, make("i"), make("b", { textContent: l.name }), make("span", { className: "state" })),
+      make("span", { className: "kind", textContent: detail, hidden: !detail }), make("span", { className: "id" })),
     make("div", { className: "db" }), make("span", { className: "where" }), make("canvas"));
   row.dataset.link = l.number;
   row.style.setProperty("--c", `var(--l${Math.min(9, l.number)})`);
-  row.setAttribute("aria-pressed", String(focus === l.number));
+  const picked = () => focus?.band === band && focus.number === l.number;
+  row.setAttribute("aria-pressed", String(picked()));
   row.onclick = () => {
-    focus = focus === l.number ? null : l.number;
-    for (const r of $("links").querySelectorAll(".link")) r.setAttribute("aria-pressed", String(+r.dataset.link === focus));
+    focus = picked() ? null : { band, number: l.number };
+    for (const r of $("links").querySelectorAll(".link")) r.setAttribute("aria-pressed", String(r === row && focus !== null));
     redraw();
   };
   return row;
@@ -489,20 +505,21 @@ function rows(band) {
     if (l.found > now) continue;
     let row = box.querySelector(`[data-link="${l.number}"]`);
     if (!row) {
-      row = rowFor(l);
+      row = rowFor(l, band);
+      const group = groupFor(box, l.code);
       // in order of number, whichever was found first
-      box.insertBefore(row, [...box.querySelectorAll(".link")].find(r => +r.dataset.link > l.number) || null);
+      group.insertBefore(row, [...group.querySelectorAll(".link")].find(r => +r.dataset.link > l.number) || null);
       box.querySelector(".none").hidden = true;
     }
     const here = air.find(s => s[0] === l.number), mine = band.byLink[l.number] || [];
     const at = firstPacket(mine, t) - 1, lastHeard = at >= 0 ? mine[at].t + mine[at].len : l.first;
     const id = row.querySelector(".id"), state = row.querySelector(".state");
     const maybe = l.like && l.suspected <= now, back = rec.events.some(e => e.kind === "resumed" && e.link === l.number && e.raised <= now && e.t <= t);
-    state.textContent = (here ? "On the air" : "Off the air") + (maybe ? `, ${l.sure} link ${l.like.join(" or ")}` : here && back ? " again, ID matched" : "");
+    state.textContent = (here ? "On the air" : "Off the air") + (maybe ? `, ${l.sure} ${l.like.map(n => band.nameOf(n)).join(" or ")}` : here && back ? " again, ID matched" : "");
     state.classList.toggle("maybe", !!(here && maybe));
     state.classList.toggle("off", !here);
     const shared = rec.events.filter(e => e.kind === "shared-id" && e.raised <= now && e.links.includes(l.number)).flatMap(e => e.links).filter(n => n !== l.number);
-    const clash = shared.length ? `, shared with link ${shared.join(" and ")}` : "";
+    const clash = shared.length ? `, shared with ${shared.map(n => band.nameOf(n)).join(" and ")}` : "";
     if (l.idLabel !== undefined && l.idLabel !== null) {
       id.hidden = false;
       id.textContent = l.identified !== null && l.identified <= now ? "ID " + l.idLabel + clash : "identifying the ID…";
@@ -539,16 +556,17 @@ function words(e, band) {
   if (!band) return [e.text, "Added by you"];
   // a link that turned out to be an earlier one has no row of its own any more
   const l = band.rec.links.find(x => x.number === e.link) || { kind: "Later matched to an earlier link" };
+  const name = band.nameOf(e.link), names = (list, word) => list.map(n => band.nameOf(n)).join(word);
   switch (e.kind) {
-    case "present": return [`Link ${e.link} already on the air`, l.kind];
-    case "started": return [`New link ${e.link}`, `${l.kind}, reported ${(e.raised - e.t).toFixed(1)} s after its first packet`];
-    case "suspected": return [`Link ${e.link} is ${e.sure === "likely" ? "likely" : "possibly"} link ${e.like.join(" or ")}`, REASONS[e.why] || ""];
-    case "resumed": return [`Link ${e.link} came back`, `${l.kind}, matched by its registered ID ${l.idLabel || `${l.network} · ${l.team}`}` +
-      (band.rec.events.some(x => x.kind === "started" && x.link === e.was && Math.abs(x.t - e.t) < 0.5) ? `. First listed as link ${e.was}` : "")];
-    case "stopped": return [`Link ${e.link} stopped`, "Last packet heard at this time"];
-    case "shared-id": return [`Links ${e.links.join(" and ")} share ${typeof e.network === "number" ? "network " : ""}ID ${e.network}`, "Their radios could pick each other up. Give one team a different ID"];
-    case "identified": return [`Link ${e.link} identified`, (l.network ? "Network ID " : "ExpressLRS ID ") + e.label];
-    case "merged": return [`Link ${e.link} was link ${e.into}`, "The same radio had been counted twice"];
+    case "present": return [`${name} already on the air`, l.kind];
+    case "started": return [`New link ${name}`, `${l.kind}, reported ${(e.raised - e.t).toFixed(1)} s after its first packet`];
+    case "suspected": return [`${name} is ${e.sure} ${names(e.like, " or ")}`, REASONS[e.why] || ""];
+    case "resumed": return [`${name} came back`, `${l.kind}, matched by its registered ID ${l.idLabel || `${l.network} · ${l.team}`}` +
+      (band.rec.events.some(x => x.kind === "started" && x.link === e.was && Math.abs(x.t - e.t) < 0.5) ? `. First listed as ${band.nameOf(e.was)}` : "")];
+    case "stopped": return [`${name} stopped`, "Last packet heard at this time"];
+    case "shared-id": return [`${names(e.links, " and ")} share ${typeof e.network === "number" ? "network " : ""}ID ${e.network}`, "Their radios could pick each other up. Give one team a different ID"];
+    case "identified": return [`${name} identified`, (l.network ? "Network ID " : "ExpressLRS ID ") + e.label];
+    case "merged": return [`${name} was ${band.nameOf(e.into)}`, "The same radio had been counted twice"];
     case "noise-up": return [`Noise rose by ${e.db} dB`, "Across the whole band"];
     case "noise-down": return ["Noise back to normal", ""];
     case "brief": return [`Short signal at ${mhz(e.frequency)} MHz`, `${e.seconds.toFixed(2)} s, too brief to be a link`];
@@ -698,13 +716,15 @@ async function save(name, table) {
     say("Saved " + name + ".");
   } catch (e) { say("Not saved."); }
 }
+// by protocol, then number, as in the Link List
+const inOrder = (a, b) => Object.keys(PROTOCOLS).indexOf(a.code) - Object.keys(PROTOCOLS).indexOf(b.code) || a.number - b.number;
 const dated = t => new Date(begins).toISOString().slice(0, 10) + " " + stamp(t, 3);
 $("saveLinks").onclick = () => save(`links-${session.id}.csv`, [["link", "band", "type", "first heard (UTC)", "last heard (UTC)", "packets", "lowest channel (MHz)", "highest channel (MHz)", "ID", "may be earlier link"],
-  ...watched().flatMap(b => b.rec.links.filter(l => l.found <= now).map(l => {
+  ...watched().flatMap(b => b.rec.links.filter(l => l.found <= now).sort(inOrder).map(l => {
     const m = (b.byLink[l.number] || []).filter(p => p.t <= now), z = m[m.length - 1], known = l.identified !== null && l.identified <= now;
-    return [l.number, b.name, l.kind, dated(l.first), dated(z ? z.t + z.len : l.last), m.length, mhz(l.low), mhz(l.high), known ? l.idLabel ?? l.network + (l.team ? " · " + l.team : "") : "",
-      l.like && l.suspected <= now ? `${l.sure} ${l.like.join(" or ")}` : ""];
-  })).sort((a, b) => a[0] - b[0])]);
+    return [l.name, b.name, l.kind, dated(l.first), dated(z ? z.t + z.len : l.last), m.length, mhz(l.low), mhz(l.high), known ? l.idLabel ?? l.network + (l.team ? " · " + l.team : "") : "",
+      l.like && l.suspected <= now ? `${l.sure} ${l.like.map(n => b.nameOf(n)).join(" or ")}` : ""];
+  }))]);
 $("saveEvents").onclick = () => save(`timeline-${session.id}.csv`, [["time (UTC)", "band", "event", "detail", "reported (UTC)"],
   ...happened().sort((a, b) => a.e.t - b.e.t).map(({ e, band }) => [dated(e.t), band ? band.name : "", ...words(e, band), dated(e.raised)])]);
 

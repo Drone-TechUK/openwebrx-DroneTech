@@ -66,7 +66,7 @@ raw 8-bit I/Q  →  Spectrum (FFT + noise floor)  →  PacketFinder (bursts → 
 | `monitor.py` | `Monitor` ties Spectrum + PacketFinder + LinkTracker together. |
 | `history.py` | Waterfall as greyscale PNG tiles at three zoom levels. |
 | `scenarios.py`, `sweep_session.py`, `recording.py`, `publish.py` | Build the simulated viewer sessions and write recordings the page can open. |
-| `test/linkmonitor/` | 53 tests, all passing. `accuracy.py` / `shared_ids.py` are measurement harnesses. |
+| `test/linkmonitor/` | 57 tests, all passing. `accuracy.py` / `shared_ids.py` are measurement harnesses. |
 
 ### Frontend (`htdocs/monitor/`)
 
@@ -82,22 +82,26 @@ raw 8-bit I/Q  →  Spectrum (FFT + noise floor)  →  PacketFinder (bursts → 
   `size()` shares the height of the window between the open ones. An active band that
   nothing receives keeps an empty waterfall (`Band.blank`).
 - **Sidebar**, shown or hidden, with two tabs: **Link List** and **Timeline**. The Link
-  List has one row per link, grouped by band. Its state is written beside the name:
-  green "On the air" or "On the air again, ID matched", yellow "On the air, likely link
-  4" or "possibly link 3", grey "Off the air".
+  List has one row per link, grouped by band and then protocol. Its state is written
+  beside the name: green "On the air" or "On the air again, ID matched", yellow "On the
+  air, likely 433-SiK-3" or "possibly ...", grey "Off the air".
+- **Link names** are band, protocol and number: `433-SiK-1`, `868-ELRS-2`, `433-UNK-1`,
+  `2.4-ELRS-1`. They count from 1 for each protocol in each band, and `LinkTracker`
+  assigns them. Inside a recording, plain numbers stand for links and `names` maps them,
+  including names that were shown and then joined to an earlier link. A new protocol
+  needs a `CODE` on its link class and an entry in `PROTOCOLS` in `monitor.js`.
 - **Notifications** float over the page as toasts (`raise()`), so nothing moves. The
   switch turns them and their sound off; the Timeline still records everything.
 - Choices (bands, collapsed bands, tab, sidebar, notifications) are remembered in the
   browser. CSV export of both tabs.
 - Events rendered: `present`, `started`, `stopped`, `resumed`, `suspected`,
   `identified`, `shared-id`, `noise-up/down`, `brief`.
-- A session lists its recordings in `parts` in `index.json`, one per band.
-  `recording.share_numbers` gives the bands one list of link numbers. A live version
-  needs the same: one source of numbers for all the trackers.
+- A session lists its recordings in `parts` in `index.json`, one per band. The bands
+  share nothing but the clock.
 
 **Simulated sessions** (`scenarios.py`), each on all three bands: three bands at once,
 is it the same link, two radios on one ID, signals it cannot name, interference on one
-band, a busy field, an empty field. The 2.4 GHz band comes from `sweep_session.py`, a
+band, a busy field (links that drop out and return), an empty field. The 2.4 GHz band comes from `sweep_session.py`, a
 model that skips the packet detector and flies one link at a time.
 
 ### What is committed on `dronetech`
@@ -121,7 +125,7 @@ still uncommitted — it has since landed):
   the live path handles the 868 band, which fits one receiver window. Bringing
   2.4 GHz identification into the live monitor (sweeping + stitching across
   windows, and separating simultaneous links) is still open.
-- The whole frontend and 53 passing tests.
+- The whole frontend and 57 passing tests.
 
 **"Live" means the code path, not a receiver.** Nothing connects the monitor to a
 radio yet: it has only been fed simulated samples. At 2.4 GHz, `elrs24.py` starts

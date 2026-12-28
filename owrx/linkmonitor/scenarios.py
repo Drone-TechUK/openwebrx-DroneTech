@@ -14,7 +14,7 @@ from multiprocessing import Pool
 from owrx.linkmonitor import sweep_session
 from owrx.linkmonitor.history import History
 from owrx.linkmonitor.monitor import Monitor
-from owrx.linkmonitor.recording import share_numbers, write
+from owrx.linkmonitor.recording import write
 from owrx.linkmonitor.simulator import ElrsLink, Hopper, KeyFob, NoiseBurst, Scene, SikLink
 
 LOW = (433050000, 434790000)
@@ -103,13 +103,17 @@ SCENARIOS = [
     },
     {
         "id": "busy", "title": "A busy field", "open": 10,
-        "about": "Eight links on three bands. Four telemetry radios switch on one at a time at 433 MHz and three at 866 MHz, "
-                 "and Team 1 flies at 2.4 GHz. Turn Notifications off if the pop-ups get in the way.",
-        "433": lambda: [sik(n, s, air=a, ground=g, ppm=p) for n, s, a, g, p in (
-            (25, 0, 22, 33, 5), (310, 14, 16, 28, -8), (142, 32, 19, 30, 2), (418, 55, 21, 31, 11))],
-        "868": lambda: [high(n, s, air=a, ground=g, ppm=p) for n, s, a, g, p in (
-            (77, 6, 18, 31, -4), (12, 24, 15, 28, 6), (233, 46, 20, 33, 9))],
-        "24": [flight(FALCON, 38, 90)],
+        "about": "Links come and go on all three bands, so rows turn grey and come back. Teams 9 and 1 at 433 MHz, Team 9\u2019s "
+                 "control link at 866 MHz and Team 1 at 2.4 GHz all drop out and return, and their registered IDs turn the "
+                 "same rows green again. One unregistered radio at 866 MHz returns as a new row marked likely, and one at "
+                 "433 MHz stops at 60 seconds and stays grey.",
+        "433": lambda: [sik(n, s, e, air=a, ground=g, ppm=p) for n, s, e, a, g, p in (
+            (25, 0, 1e9, 22, 33, 5), (310, 0, 22, 18, 30, -8), (310, 38, 1e9, 18, 30, -8),
+            (142, 14, 46, 19, 30, 2), (142, 66, 1e9, 19, 30, 2), (418, 28, 60, 21, 31, 11))],
+        "868": lambda: [high(n, s, e, air=a, ground=g, ppm=p) for n, s, e, a, g, p in (
+            (77, 0, 1e9, 18, 31, -4), (12, 12, 34, 16, 29, 6), (12, 56, 1e9, 16, 29, 6))] + [
+            ElrsLink(HARRIER, 100, a, b, ground_db=31, air_db=17, ppm=3) for a, b in ((18, 42), (62, 1e9))],
+        "24": [flight(FALCON, 6, 28), flight(AQUILA, 34, 54), flight(FALCON, 62, 90)],
     },
     {
         "id": "quiet", "title": "An empty field", "open": 20,
@@ -177,6 +181,8 @@ def score(scene, monitor):
                     counts[q[4]] = counts.get(q[4], 0) + 1
                     break
     best = {n: max(c, key=c.get) for n, c in owner.items()}
+    # a link can be announced as new before its ID shows that it is an earlier one
+    joined = {(e["was"], round(e["t"], 3)): e["link"] for e in monitor.events if e["kind"] == "resumed" and "was" in e}
     delays, found, used = [], 0, set()
     for parts in real.values():
         mine = sorted(n for n, i in best.items() if i in parts)
@@ -187,7 +193,8 @@ def score(scene, monitor):
         for i in parts:
             begun = next((q[0] for q in truth if q[4] == i), None)
             heard = [e["raised"] for e in monitor.events
-                     if e["kind"] in ("present", "started", "resumed") and e["link"] in mine and e["raised"] >= begun]
+                     if e["kind"] in ("present", "started", "resumed") and e["raised"] >= begun
+                     and joined.get((e["link"], round(e["t"], 3)), e["link"]) in mine]
             if heard and begun > 5:
                 delays.append(round(min(heard) - begun, 2))
     named = [(x.network, getattr(scene.links[best[x.number]], "net_id", None)) for x in monitor.tracker.links
@@ -210,7 +217,6 @@ def main(folder, wanted):
               "elrs": ":".join("%02x" % b for b in uid)} for name, uid in TEAMS if not isinstance(uid, int)]
     for session in (SCENARIOS[i] for i in chosen):
         parts = [part(session, band) for band in BANDS]
-        share_numbers(folder, [p for p in parts if not p.startswith("empty-")])
         scores = [results[p] for p in parts]
         total = {k: sum((s[k] for s in scores), [] if k == "delays" else 0) for k in scores[0]}
         index.append({"id": session["id"], "title": session["title"], "about": session["about"], "open": session["open"],

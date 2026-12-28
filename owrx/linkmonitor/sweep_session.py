@@ -76,7 +76,7 @@ def build(site, name, flights, seconds, teams, **about):
             link["last"] = stop
         else:
             link = {
-                "number": len(links) + 1, "kind": "ExpressLRS 2.4 GHz", "detail": flight["rate"],
+                "number": len(links) + 1, "name": "2.4-ELRS-%d" % (len(links) + 1), "code": "ELRS", "kind": "ExpressLRS 2.4 GHz", "detail": flight["rate"],
                 "first": start, "found": start + ALERT, "last": stop, "active": True, "packets": 0,
                 "low": int(BAND[0]), "high": int(BAND[1]), "network": None, "team": names[got[0]] if got else None,
                 "identified": round(named, 2) if got else None, "idLabel": label, "like": None, "sure": None, "suspected": None,
@@ -101,7 +101,7 @@ def build(site, name, flights, seconds, teams, **about):
               for q in np.arange(0.25, seconds + 0.01, 0.25)]
     data = dict({"id": name, "centre": CENTRE, "span": SPAN, "bins": BINS, "seconds": seconds, "simulated": True, "sweep": True},
                 **about, countsPerDb=COUNTS_PER_DB, levels=_tiles(folder, detections, sweeper, seconds), links=links,
-                events=events, states=states)
+                names={x["number"]: x["name"] for x in links}, events=events, states=states)
     with open(os.path.join(folder, "recording.json"), "w") as f:
         json.dump(data, f, separators=(",", ":"))
     packets = [[round(t * 1e4), 100, round((frequency_of(ch) - CENTRE) / 1e3), 500, 24, link] for t, ch, link in detections]

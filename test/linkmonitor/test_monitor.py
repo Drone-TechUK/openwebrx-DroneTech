@@ -3,7 +3,7 @@ import tempfile
 from unittest import TestCase
 
 from owrx.linkmonitor.history import History, write_png
-from owrx.linkmonitor.links import LinkTracker
+from owrx.linkmonitor.links import HopLink, LinkTracker
 from owrx.linkmonitor.monitor import Monitor
 from owrx.linkmonitor.packets import Packet
 from owrx.linkmonitor import sik
@@ -182,6 +182,16 @@ class ReturningLinkTest(TestCase):
             link, = [x for x in monitor.tracker.links if not x.active]
             self.assertAlmostEqual(link.last, 8, delta=0.5, msg=str(seed))
             self.assertLess(max(p.end for p in monitor.packets if p.link == link.number), 8.5, seed)
+
+    def test_a_guess_is_dropped_once_the_id_settles_it(self):
+        # a new link can be marked as possibly an earlier one before its ID proves that it is
+        tracker = LinkTracker(*LOW, teams=self.TEAMS)
+        old, new = (HopLink(n, first, 145000, 433.2e6, 0.118, first, first) for n, first in ((1, 0.0), (2, 9.0)))
+        old.network, old.active, tracker.links = 61, False, [old, new]
+        new.like, new.sure, new.suspected = [1], "possibly", 15.0
+        tracker._came_back(old, new, 17.0)
+        link, = tracker.links
+        self.assertEqual((link.number, link.network, link.like, link.sure, link.suspected), (1, 61, None, None, None))
 
     def test_a_link_recognised_late_moves_back_to_its_row(self):
         # with 3 of 13 channels in view the ID takes seconds, so the alert goes out first
