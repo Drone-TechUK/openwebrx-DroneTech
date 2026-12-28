@@ -6,6 +6,11 @@ from owrx.linkmonitor.links import LinkTracker
 from owrx.linkmonitor.packets import PacketFinder, Spectrum
 
 
+# What to listen to at 2.4 GHz: 20 MHz centred on the gap between Wi-Fi channels 6 and 11,
+# and midway between two ExpressLRS channels, where the receiver's own spike does no harm.
+SLICE_24, RATE_24 = 2448900000, 20000000
+
+
 class Monitor:
     def __init__(self, centre, rate=2400000, history=None, network_ids=True, teams=()):
         self.spectrum = Spectrum(rate)
@@ -33,6 +38,8 @@ class Monitor:
         for e in events:
             if "was" in e:
                 self._renumber(e["was"], e["link"], e["t"])
+            elif e["kind"] == "merged":
+                self._renumber(e["link"], e["into"], e["t"])
         self.states.append((self.now, rise, [
             (x.number, x.strength(self.now), x.rate(self.now)) for x in self.tracker.links if x.active
         ]))

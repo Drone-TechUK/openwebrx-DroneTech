@@ -58,15 +58,14 @@ raw 8-bit I/Q  →  Spectrum (FFT + noise floor)  →  PacketFinder (bursts → 
 | File | Role |
 |---|---|
 | `packets.py` | `Spectrum` (power per bin, tracks the noise floor) and `PacketFinder` (joins bins/rows above noise into `Packet{start,end,frequency,width,level,clean,begins}`). **Fully protocol-agnostic** — this is the layer that already works for *any* burst. |
-| `links.py` | `LinkTracker` groups packets into links. Link classes: `HopLink` (SiK telemetry), `ElrsLink` (ExpressLRS 868), `FixedLink` (unknown fixed-frequency), `UnknownLink` (repeated packets of a width no known type uses: listed, not counted apart). Each has `form()`, `matches()`, `take()`, `same_radio()`, `identify()`. |
+| `links.py` | `LinkTracker` groups packets into links. Link classes: `HopLink` (SiK telemetry), `ElrsLink` (ExpressLRS 868), `Elrs24Link` (ExpressLRS 2.4 GHz), `FixedLink` (unknown fixed-frequency), `UnknownLink` (repeated packets of a width no known type uses: listed, not counted apart). Each has `form()`, `matches()`, `take()`, `same_radio()`, `identify()`. |
 | `sik.py` | SiK hop maths: hop table from a network ID, and `network_id()` — recovering the ID from the observed hop order (no packet read). Warns when two pairs share one ID. |
 | `elrs.py` | ExpressLRS FHSS maths: hop block/sequence from a 4-byte UID seed, `match_offset()` (phase-agnostic hop-pattern match against registered IDs), `recover_seed()` (offline search). |
-| `elrs24.py` | 2.4 GHz identification by **sweeping** a 20 MHz window across the 80 MHz band and stitching the hop pattern (`Elrs24Link`, `Sweeper`, `Tracker`). |
-| `simulator.py` | Generates the raw 8-bit I/Q `rtl_sdr` would write (`SikLink`, `ElrsLink`, `KeyFob`, `NoiseBurst`, `Scene`). Firmware-faithful hop orders/timing; strengths/fading are modelled. |
+| `simulator.py` | Generates the raw 8-bit I/Q `rtl_sdr` would write (`SikLink`, `ElrsLink`, `Elrs24Link`, `Hopper`, `KeyFob`, `WiFi`, `NoiseBurst`, `Scene`), and the same from a HackRF at 20 MS/s. Firmware-faithful hop orders/timing; strengths/fading are modelled. |
 | `monitor.py` | `Monitor` ties Spectrum + PacketFinder + LinkTracker together. |
 | `history.py` | Waterfall as greyscale PNG tiles at three zoom levels. |
-| `scenarios.py`, `sweep_session.py`, `recording.py`, `publish.py` | Build the simulated viewer sessions and write recordings the page can open. |
-| `test/linkmonitor/` | 57 tests, all passing. `accuracy.py` / `shared_ids.py` are measurement harnesses. |
+| `scenarios.py`, `recording.py`, `publish.py` | Build the simulated viewer sessions and write recordings the page can open. |
+| `test/linkmonitor/` | 67 tests, all passing. `accuracy.py` (raw samples), `field24.py` (many random 2.4 GHz fields, quickly) and `shared_ids.py` are measurement harnesses. |
 
 ### Frontend (`htdocs/monitor/`)
 
@@ -101,8 +100,9 @@ raw 8-bit I/Q  →  Spectrum (FFT + noise floor)  →  PacketFinder (bursts → 
 
 **Simulated sessions** (`scenarios.py`), each on all three bands: three bands at once,
 is it the same link, two radios on one ID, signals it cannot name, interference on one
-band, a busy field (links that drop out and return), an empty field. The 2.4 GHz band comes from `sweep_session.py`, a
-model that skips the packet detector and flies one link at a time.
+band, a busy field (links that drop out and return), an empty field. All three bands
+are rendered as raw samples and go through the same detector. A 2.4 GHz part takes about
+four minutes to build, the others half a minute.
 
 ### What is committed on `dronetech`
 
@@ -112,7 +112,7 @@ still uncommitted — it has since landed):
 
 - **SiK (full):** detection, network-ID recovery from the hop order, shared-ID
   warnings.
-- **ExpressLRS maths:** `elrs.py`, `elrs24.py`.
+- **ExpressLRS maths:** `elrs.py`.
 - **Live 868 MHz ExpressLRS identification** (`be98856`): `ElrsLink.take()`
   records each packet's `(hop number, 868-channel)`; `ElrsLink.identify()` matches
   the observed hop pattern against registered teams via `elrs.match_offset`;
@@ -120,17 +120,49 @@ still uncommitted — it has since landed):
   the registry; `recording.py` carries the `idLabel`; `scenarios.py` registers
   teams; two tests cover a registered link being named and an unregistered one
   staying anonymous.
-- **2.4 GHz ExpressLRS** is identified in the **sweep viewer session**
-  (`sweep_session.py` / `elrs24.py`), not yet in the continuous live monitor —
-  the live path handles the 868 band, which fits one receiver window. Bringing
-  2.4 GHz identification into the live monitor (sweeping + stitching across
-  windows, and separating simultaneous links) is still open.
-- The whole frontend and 57 passing tests.
+- **2.4 GHz ExpressLRS** is detected, counted and named live by `Elrs24Link`, with
+  several links on the air at once. See "The 2.4 GHz detector" below.
+- The whole frontend and 67 passing tests.
 
 **"Live" means the code path, not a receiver.** Nothing connects the monitor to a
-radio yet: it has only been fed simulated samples. At 2.4 GHz, `elrs24.py` starts
-from ready-made (time, channel) lists, so there is no 2.4 GHz signal detector yet,
-and two links on the air at once are not separated (0 of 12 trials named either).
+radio yet: it has only been fed simulated samples.
+
+### The 2.4 GHz detector (2026-12-28)
+
+It stays on one 20 MHz slice, as agreed, and the earlier sweeping model
+(`elrs24.py`, `sweep_session.py`) is gone. How `Elrs24Link` works:
+
+1. `PacketFinder` needed no change. At 20 MS/s it times packets to about 3 µs.
+2. Packets are sorted by length (which gives the mode) and then by **beat**: their start
+   time within the mode's packet interval. Two transmitters rarely agree to 25 µs.
+3. Packets are numbered straight through the time a link spends outside the slice, so
+   each belongs to a known hop. The hop boundary is where packets stop staying on one
+   channel (`turn`), and the hop order is learned as it repeats.
+4. Each registered ID is tried against the packets at every phase (`identify`). It only
+   has to explain about a third of them, so two links **in step** are pulled apart by hop
+   order: naming one fixes its order, and the other's packets no longer fit.
+5. Two links with one ID and one beat are one transmitter listed twice, and are merged.
+   With different beats they are a clash, and raise the warning.
+
+- **The slice is 2,438.9–2,458.9 MHz** (`SLICE_24`). It is centred on the gap between
+  Wi-Fi channels 6 and 11. With Wi-Fi busy 30% of the time on 1, 6 and 11, five links were
+  counted correctly in every trial there, but in only 66% at 2,430–2,450 MHz.
+- **Measured** on 900 random fields (`field24.py`, 60 per case, every mode mixed, Wi-Fi at 0,
+  10 and 30%). Up to 8 links: counted correctly in all but 1 field of 720. 12 links: 93–100%.
+  97–100% of registered links named. No wrong names and no false clashes. A new link was
+  reported within 2 s in every field of up to 5 links, and in 85–100% with 8 or 12.
+- **Evidence for an ID** is the number of *different places* in the hop order that agree. The
+  order repeats, so counting hops instead once gave a link a wrong name.
+- **Limits:** two *unregistered* links in step show as one until they drift apart. Three links
+  in step at once can leave an extra unnamed row (1 field in 900). The 50 Hz mode can take
+  over 2 s to be reported when Wi-Fi is heavy. Wi-Fi is ignored, not listed. Other hopping
+  links show as `2.4-UNK`.
+- **Speed is the open risk.** The detector takes 0.7 to 1.0 s of one core for each second of
+  signal on the cloud machine, which leaves nothing spare, and a Pi 5 core is likely
+  slower. It must be made faster, or use several cores, before it runs live. Nothing has been
+  measured on a Pi.
+- **Not built:** the once-a-second check of the rest of the band, and the alert for
+  protected links (F26).
 
 ### Fixed on 2026-12-28
 
@@ -357,7 +389,7 @@ cybersecurity tasks."* The work then completed on 4.8 with all tests passing.
 2. **Live 2.4 GHz ExpressLRS** — fold the sweep/stitch path into the continuous
    live monitor (and handle simultaneous links), or leave 2.4 GHz to the viewer
    session for now? *(Agreed: yes, but stay on one 20 MHz slice instead of sweeping, and
-   separate simultaneous links by timing before matching. Not started.)*
+   separate simultaneous links by timing before matching. Built on 2026-12-28.)*
 3. **Re-ID confidence model** for the ID-less protocols still to come
    (bool → confidence) — agree the thresholds and the yellow "suspected"
    treatment before building the UI states. (ELRS/SiK already do positive re-ID.)

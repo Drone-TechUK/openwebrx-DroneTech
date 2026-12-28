@@ -36,9 +36,12 @@ def write_png(path, pixels):
 
 
 class History:
-    def __init__(self, folder, step, tile=4096):
-        """`tile` is the number of rows in each file: small to follow live, large to keep."""
-        self.folder, self.step, self.tile = folder, step, tile
+    def __init__(self, folder, step, tile=4096, group=1):
+        """`tile` is the number of rows in each file: small to follow live, large to keep.
+
+        `group` rows count as one, for a receiver that is that many times faster.
+        """
+        self.folder, self.step, self.tile, self.group = folder, step * group, tile, group
         self.rest = np.zeros((0, BINS), np.float32)
         self.rows = {name: [] for name, _, _ in LEVELS}
         self.files = {name: [] for name, _, _ in LEVELS}
@@ -46,13 +49,14 @@ class History:
 
     def add(self, power):
         power = np.concatenate((self.rest, power)) if len(self.rest) else power
-        whole = len(power) // LEVELS[-1][1] * LEVELS[-1][1]
+        most = LEVELS[-1][1] * self.group
+        whole = len(power) // most * most
         self.rest = power[whole:].copy()
         if not whole:
             return
         # average within a fine step, then keep the strongest, so that short
         # packets still show when zoomed right out
-        fine = power[:whole].reshape(-1, LEVELS[0][1], BINS).mean(axis=1)
+        fine = power[:whole].reshape(-1, LEVELS[0][1] * self.group, BINS).mean(axis=1)
         middle = fine.reshape(-1, LEVELS[1][1] // LEVELS[0][1], BINS).max(axis=1)
         coarse = middle.reshape(-1, LEVELS[2][1] // LEVELS[1][1], BINS).max(axis=1)
         for (name, _, least), block in zip(LEVELS, (fine, middle, coarse)):

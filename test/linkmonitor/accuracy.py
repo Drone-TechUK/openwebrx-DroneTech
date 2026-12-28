@@ -1,6 +1,6 @@
-"""Measures how well the link monitor counts simulated radios.
+"""Measures how well the link monitor counts simulated radios, from raw samples.
 
-    python3 -m test.linkmonitor.accuracy RESULT.json [trials]
+    python3 -m test.linkmonitor.accuracy RESULT.json [trials] [band ...]
 """
 
 import json
@@ -10,11 +10,12 @@ from multiprocessing import Pool
 
 import numpy as np
 
-from owrx.linkmonitor.monitor import Monitor
-from owrx.linkmonitor.simulator import ElrsLink, Scene, SikLink
+from owrx.linkmonitor.monitor import RATE_24, SLICE_24, Monitor
+from owrx.linkmonitor.simulator import ELRS_24, Elrs24Link, ElrsLink, Scene, SikLink
 
 LOW, HIGH = (433050000, 434790000), (865000000, 868000000)
 BANDS = {"433 MHz telemetry": (433920000, LOW, 10), "865-868 MHz telemetry": (866500000, HIGH, 100)}
+ELRS = {"ExpressLRS 868": 4, "ExpressLRS 2.4 GHz": 8}      # and the most links to try
 COUNTS = (1, 2, 3, 4, 6, 8, 10)
 SECONDS, STARTS = 9, 4
 
@@ -23,7 +24,14 @@ def trial(job):
     """`count` radios, the last of which is switched on after four seconds."""
     band, count, seed = job
     rng = np.random.default_rng(seed)
-    if band == "ExpressLRS 868":
+    rate = 2400000
+    if band == "ExpressLRS 2.4 GHz":
+        # the hardest case is links of one mode
+        centre, rate, mode = SLICE_24, RATE_24, str(rng.choice([m for m in ELRS_24 if m != "LoRa 50 Hz"]))
+        links = [Elrs24Link(tuple(int(x) for x in rng.integers(0, 256, 4)), mode, STARTS if i == count - 1 else 0,
+                            ground_db=rng.uniform(18, 36), air_db=rng.uniform(12, 28), ppm=rng.uniform(-10, 10))
+                 for i in range(count)]
+    elif band == "ExpressLRS 868":
         centre = 866500000
         links = [ElrsLink(tuple(int(x) for x in rng.integers(0, 256, 4)), int(rng.choice((50, 100, 200))), STARTS if i == count - 1 else 0,
                           ground_db=rng.uniform(20, 36), air_db=rng.uniform(12, 28), ppm=rng.uniform(-10, 10))
@@ -34,7 +42,7 @@ def trial(job):
                          ground_db=rng.uniform(18, 36), air_rate=rng.uniform(300, 1200), duty=duty, ppm=rng.uniform(-15, 15),
                          crystals=tuple(rng.uniform(-10, 10, 2)))
                  for i, n in enumerate(rng.choice(500, count, replace=False))]
-    scene, monitor = Scene(centre, links, SECONDS, seed=seed), Monitor(centre)
+    scene, monitor = Scene(centre, links, SECONDS, rate, seed=seed), Monitor(centre, rate)
     for raw in scene.blocks():
         monitor.feed(raw)
     begun = min(p[0] for p in scene.packets if p[4] == count - 1)
@@ -46,17 +54,17 @@ def trial(job):
             sum(e["kind"] == "shared-id" for e in monitor.events))
 
 
-def main(path, trials):
+def main(path, trials, wanted):
     began = time.time()
-    jobs = [(b, c, 50000 + 1000 * c + i) for b in list(BANDS) + ["ExpressLRS 868"] for c in COUNTS
-            for i in range(trials) if b != "ExpressLRS 868" or c <= 4]
+    bands = wanted or list(BANDS) + list(ELRS)
+    jobs = [(b, c, 50000 + 1000 * c + i) for b in bands for c in COUNTS for i in range(trials) if c <= ELRS.get(b, 10)]
     with Pool() as pool:
         rows = []
         for row in pool.imap_unordered(trial, jobs):
             rows.append(row)
             print(len(rows), *row, flush=True)
     out = []
-    for b in list(BANDS) + ["ExpressLRS 868"]:
+    for b in bands:
         for c in COUNTS:
             mine = [r for r in rows if r[0] == b and r[1] == c]
             if not mine:
@@ -75,4 +83,4 @@ def main(path, trials):
 
 
 if __name__ == "__main__":
-    main(sys.argv[1], int(sys.argv[2]) if len(sys.argv) > 2 else 5)
+    main(sys.argv[1], int(sys.argv[2]) if len(sys.argv) > 2 else 5, sys.argv[3:])

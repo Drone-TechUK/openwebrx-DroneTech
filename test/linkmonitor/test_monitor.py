@@ -298,7 +298,7 @@ class UnknownSignalTest(TestCase):
     def test_two_kinds_of_unknown_signal_are_two_entries(self):
         tracker = LinkTracker(2430e6, 2450e6)
         packets = [Packet(t, t + length, 2432e6 + 1e6 * (i * 7 % 16), width, 20.0, True)
-                   for width, length, step in ((812e3, 0.0033, 0.02), (1e6, 0.0015, 0.011))
+                   for width, length, step in ((812e3, 0.0045, 0.02), (1e6, 0.0009, 0.011))
                    for i in range(200) for t in [i * step] if t < 2]
         for quarter in range(1, 9):
             tracker.feed([p for p in packets if quarter / 4 - 0.25 <= p.start < quarter / 4], quarter / 4)

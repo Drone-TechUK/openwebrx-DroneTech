@@ -1,52 +1,143 @@
-"""Identifying a 2.4 GHz ExpressLRS link by sweeping across its 80 channels.
-
-The receiver hears only 20 of the 80 MHz at a time, so it sweeps and the tracker
-pieces the hop pattern together. Packet timings and the hop order follow the
-firmware; sweep timing and missed packets are assumptions.
-"""
+"""ExpressLRS at 2.4 GHz, heard through a 20 MHz slice of the 80 MHz it hops over."""
 
 from unittest import TestCase
 
-import numpy as np
+from owrx.linkmonitor.links import ELRS_24_MODES, Elrs24Link as Heard
+from owrx.linkmonitor.monitor import RATE_24, SLICE_24, Monitor
+from owrx.linkmonitor.packets import PacketFinder, Spectrum
+from owrx.linkmonitor.simulator import ELRS_24, Elrs24Link, Hopper, Scene, WiFi
+from test.linkmonitor.field24 import hear
 
-from owrx.linkmonitor.elrs24 import Elrs24Link, Sweeper, Tracker
+AQUILA, KESTREL, FALCON = (0xA3, 0x1F, 0x4C, 0x88), (0x5C, 0xB2, 0x19, 0x40), (0x22, 0x9D, 0xE1, 0x05)
+STRANGER = (0x99, 0x44, 0xC1, 0x7B)
+TEAMS = [("Aquila", AQUILA), ("Kestrel", KESTREL), ("Falcon", FALCON)]
 
 
-def sweep(uid, teams, rate="LoRa 250 Hz", ppm=7.0, level=24.0, seconds=8, seed=3, need=8):
-    rng = np.random.default_rng(seed)
-    packets = Elrs24Link(uid, rate, level_db=level, ppm=ppm).packets(seconds, rng)
-    detections = Sweeper(dwell=0.04, retune=0.008, miss=0.15, seed=seed + 1).detections(packets)
-    return Tracker(teams, need=need).identify(detections)
+class InStep(Elrs24Link):
+    """A transmitter whose first packet starts at exactly `start`."""
+
+    def packets(self, end, rng):
+        sent = super().packets(end, rng)
+        early = sent[0][0] - self.start
+        return [(p[0] - early,) + p[1:] for p in sent]
 
 
-class Elrs24Test(TestCase):
-    UID = (0xA3, 0x1F, 0x4C, 0x88)
+def kinds(monitor):
+    return [e["kind"] for e in monitor.events]
 
-    def test_a_registered_link_is_identified(self):
-        teams = [(1, 2, 3, 4), (0x5A, 0x11, 0x90, 0x22), self.UID, (0xDE, 0xAD, 0xBE, 0xEF)]
-        got = sweep(self.UID, teams)
-        self.assertIsNotNone(got)
-        self.assertEqual(got[0], self.UID)
 
-    def test_each_rate_is_identified(self):
-        teams = [self.UID, (1, 2, 3, 4)]
-        for rate in ("FLRC 1000 Hz", "FLRC 500 Hz", "LoRa 500 Hz", "LoRa 250 Hz", "LoRa 150 Hz"):
-            self.assertEqual(sweep(self.UID, teams, rate=rate)[0], self.UID, rate)
+def listen(sources, seconds, seed=1):
+    """The whole way, from raw samples."""
+    monitor = Monitor(SLICE_24, RATE_24, teams=TEAMS)
+    for raw in Scene(SLICE_24, sources, seconds, RATE_24, seed=seed).blocks():
+        monitor.feed(raw)
+    return monitor
 
-    def test_a_one_byte_twin_is_not_confused(self):
-        twin = (0xA3, 0x1F, 0x4C, 0x89)
-        teams = [twin, self.UID, (1, 2, 3, 4)]
-        self.assertEqual(sweep(self.UID, teams)[0], self.UID)
 
-    def test_an_unregistered_link_is_not_matched(self):
-        teams = [(1, 2, 3, 4), (0x5A, 0x11, 0x90, 0x22), (0xDE, 0xAD, 0xBE, 0xEF)]
-        self.assertIsNone(sweep(self.UID, teams))
+class FromRawSamplesTest(TestCase):
+    def test_three_links_of_one_type_flying_together(self):
+        monitor = listen([Elrs24Link(AQUILA, ppm=6), Elrs24Link(KESTREL, start=0.4, ppm=-8, ground_db=26),
+                          Elrs24Link(FALCON, start=0.8, ppm=2, ground_db=33), WiFi(6, 0.05, 18)], 2.6)
+        links = monitor.tracker.links
+        self.assertEqual([(x.name, x.team) for x in links],
+                         [("2.4-ELRS-1", "Aquila"), ("2.4-ELRS-2", "Kestrel"), ("2.4-ELRS-3", "Falcon")])
+        self.assertTrue(all(x.detail == "LoRa 250 Hz" for x in links))
+        for start, link in zip((0, 0.4, 0.8), links):
+            self.assertLess(next(e["raised"] for e in monitor.events if e["link"] == link.number) - start, 2)
 
-    def test_the_hop_timing_is_measured(self):
-        rng = np.random.default_rng(3)
-        packets = Elrs24Link(self.UID, "LoRa 250 Hz", level_db=24).packets(8, rng)
-        det = Sweeper(dwell=0.04, retune=0.008, seed=4).detections(packets)
-        tr = Tracker([self.UID])
-        interval = tr._packet_interval(det)
-        self.assertAlmostEqual(interval, 0.004, places=4)
-        self.assertAlmostEqual(tr._hop_period(tr._runs(det, interval), interval), 0.016, places=3)
+    def test_wifi_is_not_a_link(self):
+        monitor = listen([WiFi(6, 0.3, 24), WiFi(11, 0.2, 20)], 2)
+        self.assertEqual((monitor.tracker.links, monitor.events), ([], []))
+
+    def test_packets_are_timed_to_a_few_microseconds(self):
+        # separating links by their beat, and the stand-in used below, both rest on this
+        scene = Scene(SLICE_24, [Elrs24Link(AQUILA, "FLRC 500 Hz", ppm=5)], 0.4, RATE_24)
+        spectrum, finder, found = Spectrum(RATE_24), PacketFinder(RATE_24, SLICE_24), []
+        for raw in scene.blocks():
+            found += finder.feed(*spectrum.feed(raw))
+        sent = [p for p in scene.packets if abs(p[2] - SLICE_24) < 9e6]
+        errors = [min(abs(q.start - p[0]) for q in found) for p in sent[:-1]]
+        self.assertGreater(len(sent), 20)
+        self.assertLess(sorted(errors)[int(len(errors) * 0.9)], 10e-6)
+
+
+class ModesTest(TestCase):
+    def test_the_detector_and_the_simulator_agree_on_the_firmware_modes(self):
+        self.assertEqual({m[0]: m[1:] for m in ELRS_24_MODES},
+                         {name: (interval, length, hop) for name, (_, interval, length, hop, _) in ELRS_24.items()})
+
+    def test_every_mode_is_recognised_and_named(self):
+        for mode in ELRS_24:
+            link, = hear([Elrs24Link(KESTREL, mode, ppm=-7)], 6, teams=TEAMS).tracker.links
+            self.assertEqual((link.detail, link.team), (mode, "Kestrel"))
+
+
+class SeparationTest(TestCase):
+    def test_links_in_different_modes(self):
+        monitor = hear([Elrs24Link(AQUILA, "LoRa 500 Hz", ppm=6), Elrs24Link(KESTREL, "FLRC 500 Hz", ppm=-8),
+                        Elrs24Link(FALCON, "LoRa 150 Hz", ppm=2), Elrs24Link(STRANGER, "FLRC 1000 Hz")], 8, teams=TEAMS)
+        self.assertEqual({x.detail: x.team for x in monitor.tracker.links},
+                         {"LoRa 500 Hz": "Aquila", "FLRC 500 Hz": "Kestrel", "LoRa 150 Hz": "Falcon", "FLRC 1000 Hz": None})
+
+    def test_two_registered_links_in_step_are_told_apart_by_their_hop_order(self):
+        for apart in (0, 5e-6, 20e-6):
+            monitor = hear([InStep(AQUILA, start=0.1, ppm=3), InStep(KESTREL, start=0.1 + apart, ppm=3)], 8, teams=TEAMS)
+            self.assertEqual(sorted(x.team for x in monitor.tracker.links), ["Aquila", "Kestrel"], apart)
+            self.assertNotIn("shared-id", kinds(monitor))
+
+    def test_a_chance_match_that_repeats_is_not_evidence(self):
+        # a link heard at only a few places in its hop order, round after round
+        link = Heard(1, 0.0, ELRS_24_MODES[4], 0.0, 0.0)
+        link.known_turn = 0
+        right = Heard.sequence(AQUILA)
+        spots = [s for s in range(240) if 39 <= right[s] <= 58 and right[s] != 40][:5]
+        for round_ in range(6):
+            for spot in spots:
+                n = (round_ * 240 + spot) * 4
+                link.recent += [(n + i, right[spot], (n + i) * 0.004) for i in range(4)]
+        self.assertIsNone(link.identify(TEAMS))
+
+    def test_an_unregistered_link_is_listed_without_a_name(self):
+        link, = hear([Elrs24Link(STRANGER)], 12, teams=TEAMS).tracker.links
+        self.assertEqual((link.name, link.uid4, link.team), ("2.4-ELRS-1", None, None))
+
+    def test_another_kind_of_hopping_link_is_listed_as_unknown(self):
+        hopper = Hopper([2440e6 + i * 1e6 for i in range(18)], 1e6, 0.0009, 0.0075)
+        monitor = hear([Elrs24Link(AQUILA), hopper], 5, teams=TEAMS)
+        self.assertEqual(sorted(x.name for x in monitor.tracker.links), ["2.4-ELRS-1", "2.4-UNK-1"])
+
+
+class ReturnTest(TestCase):
+    def test_a_registered_link_takes_back_its_row(self):
+        monitor = hear([Elrs24Link(AQUILA, stop=4, ppm=6), Elrs24Link(AQUILA, start=9, ppm=6), Elrs24Link(KESTREL)], 12, teams=TEAMS)
+        self.assertEqual(sorted((x.team, x.active) for x in monitor.tracker.links), [("Aquila", True), ("Kestrel", True)])
+        self.assertIn("resumed", kinds(monitor))
+        self.assertNotIn("shared-id", kinds(monitor))
+
+    def test_an_unregistered_link_that_returns_is_only_likely(self):
+        monitor = hear([Elrs24Link(STRANGER, stop=9, ppm=2), Elrs24Link(STRANGER, start=14, ppm=2)], 24, teams=TEAMS)
+        self.assertEqual([(x.active, x.sure) for x in monitor.tracker.links], [(False, None), (True, "likely")])
+
+    def test_two_transmitters_on_one_id_raise_a_warning(self):
+        monitor = hear([Elrs24Link(AQUILA, ppm=4), Elrs24Link(AQUILA, start=4, ppm=-6)], 9, teams=TEAMS)
+        self.assertEqual([e["links"] for e in monitor.events if e["kind"] == "shared-id"], [[1, 2]])
+
+    def test_one_transmitter_listed_twice_is_not_a_clash(self):
+        monitor = hear([Elrs24Link(AQUILA)], 3, teams=TEAMS)
+        link, = monitor.tracker.links
+        double = Heard(2, 2.0, ELRS_24_MODES[4], link.origin - 40 * link.interval, link.origin - 0.5)
+        double.recent, double.known_turn, double.name = link.recent.copy(), None, "2.4-ELRS-2"
+        double.origin, double.n = link.origin, link.n
+        monitor.tracker.links.append(double)
+        monitor.tracker.names[2] = double.name
+        monitor.tracker._identify_elrs(3.0)
+        self.assertEqual([x.name for x in monitor.tracker.links], ["2.4-ELRS-1"])
+        self.assertEqual([e["kind"] for e in monitor.tracker.events], ["merged"])
+
+
+class RandomFieldsTest(TestCase):
+    def test_counts_and_names_hold_with_wifi_about(self):
+        from test.linkmonitor.field24 import trial
+        for seed in range(12):
+            count, _, listed, named, wrong, _, clashes = trial((4, 0.1, 500 + seed))
+            self.assertEqual((listed, named, wrong, clashes), (4, 3, 0, 0), seed)

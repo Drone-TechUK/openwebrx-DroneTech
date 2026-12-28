@@ -9,7 +9,7 @@ const TOAST_SECONDS = 12, TOASTS = 3;
 const BANDS = [
   { key: "433", name: "433 MHz", holds: hz => hz < 800e6, centre: 433.92e6, span: 2.4e6 },
   { key: "868", name: "868–915 MHz", holds: hz => hz >= 800e6 && hz < 1.2e9, centre: 866.5e6, span: 2.4e6 },
-  { key: "24", name: "2.4 GHz", holds: hz => hz >= 1.2e9, centre: 2439.9e6, span: 79e6 },
+  { key: "24", name: "2.4 GHz", holds: hz => hz >= 1.2e9, centre: 2448.9e6, span: 20e6 },
 ];
 // why a link may be an earlier one, when no registered ID proves it
 const REASONS = {
@@ -745,7 +745,7 @@ function check() {
     line("Returns proved by a registered ID", s.returned), line("Returns marked likely or possible", s.suspected)));
   $("teams").replaceChildren(make("thead", {}, make("tr", {}, ...["Team", "Telemetry network", "ExpressLRS"].map(x => make("th", { textContent: x })))),
     make("tbody", {}, ...(s.teams || []).map(x => line(x.name, x.network ?? "", x.elrs ?? ""))));
-  $("limits").textContent = "The 2.4 GHz band comes from a model of a sweeping receiver, not from the signal detector that the other bands use. " +
+  $("limits").textContent = "At 2.4 GHz the receiver hears 20 of the band's 80 MHz. Links hop over all of it, so each keeps passing through, but its count is a minimum. Wi-Fi is not listed. " +
     "Radio timings and hop orders follow the published SiK and ExpressLRS firmware. Signal strengths, fading and message sizes are assumptions. A network ID is worked out from the hop order, not read from the packets, and needs the usual 10-channel settings. Two pairs on one ID that happen to run in step show as a single link, with no warning. This has not been tried with a real radio or on a Raspberry Pi.";
   $("accuracy").parentElement.hidden = !accuracy.length;
   if (!accuracy.length) return;

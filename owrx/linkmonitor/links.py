@@ -5,7 +5,7 @@ frequency, how wide it was and how long it lasted.
 """
 
 import statistics
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, deque
 
 import numpy as np
 
@@ -19,6 +19,7 @@ SIK_STEPS = [sum(sik.timing(rate)[:2]) for rate in (64, 128, 192, 250, 96, 48, 3
 ELRS_868_BAND = (863275000, 525000, 13)
 ELRS_HOP = {200: 4, 100: 4, 50: 4, 25: 2}
 # packets a second, seconds on air, packets per hop
+ELRS_24_BAND = (2400400000, 1000000, 80)
 ELRS_RATES = ((200, 0.00438, 4), (100, 0.00877, 4), (100, 0.00669, 4), (50, 0.01856, 4), (25, 0.02995, 2))
 
 
@@ -32,6 +33,8 @@ def band_code(hz):
 
 class Link:
     CODE = "UNK"        # the protocol part of its name
+    WIDTH = (0, 0)      # how wide a packet may be to start a link of this type, in Hz
+    TAKES = (0, 0)      # and to be counted as one more from it
 
     def __init__(self, number, kind, detail, found_at, first):
         # the number is only used inside one monitor: people see the name, such as 433-SiK-2
@@ -86,6 +89,7 @@ class HopLink(Link):
     """
 
     CODE = "SiK"
+    WIDTH, TAKES = (80e3, 140e3), (70e3, 200e3)
     OPENING = 0.001     # seconds from the window opening to the first packet
     SHARP = 0.0015      # seconds the first packet may stray
     EDGE = 0.005        # seconds a packet may overrun its window
@@ -365,6 +369,8 @@ class ElrsLink(Link):
     """ExpressLRS on 868/915 MHz: wide chirps on a strict timetable."""
 
     CODE = "ELRS"
+    WIDTH, TAKES = (420e3, 600e3), (380e3, 600e3)
+    BAND = ELRS_868_BAND
     TOLERANCE = 0.0004
     HOPS = 400          # the most recent hops kept for working out the ID
 
@@ -382,7 +388,7 @@ class ElrsLink(Link):
             # number the hop, and which 868 channel it was on
             n = round((packet.start - self.reference) / self.interval)
             hop = n // self.hop_interval
-            start_f, spread, count = ELRS_868_BAND
+            start_f, spread, count = self.BAND
             channel = round((packet.frequency - start_f) / spread)
             if 0 <= channel < count:
                 if hop not in self.hops:
@@ -396,15 +402,19 @@ class ElrsLink(Link):
         if self.uid4 is not None or len(self.hops) < need:
             return None
         obs = [(hop, max(v, key=v.get)) for hop, v in self.hops.items()]
-        return elrs.match_offset(obs, ELRS_868_BAND[2], [u for _, u in teams], need=need)
+        return elrs.match_offset(obs, self.BAND[2], [u for _, u in teams], need=need)
 
     def label(self):
         return "%s · %s" % (":".join("%02x" % b for b in self.uid4), self.team) if self.uid4 else None
 
+    def same_beat(self, other):
+        """True if both keep one beat, so that they are one transmitter listed twice."""
+        return False
+
     def heard(self):
         """The hops heard so far, as arrays of hop numbers and channels, without the sync channel."""
         pairs = [(hop, max(v, key=v.get)) for hop, v in self.hops.items()]
-        pairs = [(hop, ch) for hop, ch in pairs if ch != ELRS_868_BAND[2] // 2]
+        pairs = [(hop, ch) for hop, ch in pairs if ch != self.BAND[2] // 2]
         return np.array(pairs, int).reshape(-1, 2).T
 
     def same_pattern(self, other, need=12):
@@ -413,7 +423,7 @@ class ElrsLink(Link):
         The order repeats, so what the earlier link did at each place in it is
         lined up with the later one at every possible phase.
         """
-        period = elrs.sequence_count(ELRS_868_BAND[2])
+        period = elrs.sequence_count(self.BAND[2])
         hops, channels = self.heard()
         order = np.full(period, -1)
         order[hops % period] = channels
@@ -470,8 +480,263 @@ class ElrsLink(Link):
         return self.uid4 is not None and self.uid4 == other.uid4
 
 
+# 2.4 GHz modes: name, seconds between packets, seconds on air, packets per hop (src/common.cpp).
+# FLRC packets are all the same length, so the faster rhythm is tried first.
+ELRS_24_MODES = (("FLRC 1000 Hz", 0.001, 0.000389, 2), ("FLRC 500 Hz", 0.002, 0.000389, 2), ("LoRa 500 Hz", 0.002, 0.001507, 4),
+                 ("LoRa 333 Hz", 0.003003, 0.002374, 4), ("LoRa 250 Hz", 0.004, 0.0033, 4), ("LoRa 150 Hz", 0.006666, 0.005871, 4),
+                 ("LoRa 100 Hz", 0.01, 0.007605, 4), ("LoRa 50 Hz", 0.02, 0.010798, 2))
+
+
+class Elrs24Link(ElrsLink):
+    """ExpressLRS at 2.4 GHz, heard through a slice of the 80 channels it hops over.
+
+    A link is out of the slice most of the time, but its transmitter keeps a
+    strict beat. So its packets are numbered, straight through the gaps, and
+    links of one type are told apart by their beat: two transmitters are rarely
+    in step to within a few hundredths of a millisecond. When they are, the hop
+    order separates them, once it is known.
+    """
+
+    WIDTH = TAKES = (0.55e6, 1.4e6)
+    BAND = ELRS_24_BAND
+    TOLERANCE, DRIFT = 25e-6, 25e-6     # seconds a packet may stray, and more for each second without one
+    CRYSTAL = 30e-6     # how fast or slow a transmitter's clock may run, as a share
+    SLACK = 120e-6      # seconds a packet's length may differ
+    NEEDED = 8          # packets that must agree before a link is believed
+    SPARSE = 0.006      # seconds between packets, above which strays are rarely in step
+    KEPT = 1600         # packets remembered for working out the hop order
+    ROUNDS = 3          # times the hop order must repeat before it is taken as learned
+
+    def __init__(self, number, found_at, mode, origin, first):
+        Link.__init__(self, number, "ExpressLRS 2.4 GHz", mode[0], found_at, first)
+        _, self.interval, self.length, self.hop_interval = mode
+        self.nominal = self.interval
+        self.origin, self.n = origin, 0         # when the latest packet started, and its number
+        self.recent = deque(maxlen=self.KEPT)   # (number, channel, start) of each packet
+        self.stays = [0] * self.hop_interval    # how often a packet stayed on the channel of the one before
+        self.known_turn = None
+        self.learning = None    # the packet number from which the hop order was learned
+        self.order, self.trust = {}, {}         # the channel at each place in the hop order
+        self.uid4, self.identified = None, None
+
+    @classmethod
+    def on_grid(cls, frequency):
+        """The channel number, or None if this is not on an ExpressLRS channel."""
+        first, spread, count = cls.BAND
+        channel = round((frequency - first) / spread)
+        return channel if 0 <= channel < count and abs(frequency - first - channel * spread) < 0.25 * spread else None
+
+    def place(self, packet):
+        """(packet number, seconds late)."""
+        steps = round((packet.start - self.origin) / self.interval)
+        return self.n + steps, packet.start - self.origin - steps * self.interval
+
+    def in_time(self, packet, late):
+        return abs(late) <= self.TOLERANCE + self.DRIFT * abs(packet.start - self.origin)
+
+    def due(self, packet):
+        return self.in_time(packet, self.place(packet)[1])
+
+    def turn(self):
+        """Which packet number, counted within a hop, is a hop's first. None until that is clear."""
+        if self.known_turn is not None:
+            return self.known_turn
+        least = min(self.stays)
+        others = sum(self.stays) - least
+        enough = others >= 4 * (self.hop_interval - 1) and least <= 0.1 * others / (self.hop_interval - 1)
+        return self.stays.index(least) if enough else None
+
+    def spot(self, n, turn):
+        """The place in the repeating hop order that packet n belongs to."""
+        return (n - turn) // self.hop_interval % elrs.sequence_count(self.BAND[2])
+
+    def same_beat(self, other):
+        # 50 and 100 Hz links stay as long on a channel, so clipped packets can pass one off as the other
+        if self.nominal * self.hop_interval != other.nominal * other.hop_interval:
+            return False
+        beat = min(self.nominal, other.nominal)
+        apart = (self.origin - other.origin + beat / 2) % beat - beat / 2
+        return abs(apart) < 2 * self.TOLERANCE + self.CRYSTAL * abs(self.origin - other.origin)
+
+    def matches(self, packet):
+        if not packet.begins:
+            return False
+        n, late = self.place(packet)
+        channel = self.on_grid(packet.frequency)
+        if channel is None or not self.in_time(packet, late) or packet.length > self.length + self.SLACK:
+            return False
+        if packet.clean and packet.length < self.length - self.SLACK:
+            return False
+        turn = self.turn()
+        if turn is None:
+            return True
+        if self.recent and (n - turn) // self.hop_interval == (self.recent[-1][0] - turn) // self.hop_interval:
+            return channel == self.recent[-1][1]        # a hop has one channel
+        spot = self.spot(n, turn)
+        if spot not in self.order:
+            # after a few rounds, a place where it was never heard is one outside the slice
+            return self.learning is None or n - self.learning < self.ROUNDS * elrs.sequence_count(self.BAND[2]) * self.hop_interval
+        if self.order[spot] != channel and self.trust[spot] >= 2:
+            if self.uid4 is None:
+                self.trust[spot] -= 1       # it may have been learned wrongly
+            return False
+        return True
+
+    def take(self, packet):
+        Link.take(self, packet)
+        n, _ = self.place(packet)
+        channel, turn = self.on_grid(packet.frequency), self.turn()
+        if self.recent:
+            if n == self.recent[-1][0] + 1 and channel == self.recent[-1][1]:
+                self.stays[n % self.hop_interval] += 1
+                if sum(self.stays) > 40 * self.hop_interval:
+                    self.stays = [x / 2 for x in self.stays]    # let old mistakes fade
+            t, m = self.recent[0][2], self.recent[0][0]
+            if n - m > 200:
+                # its crystal is a little fast or slow: measure the beat it really keeps
+                self.interval = min(max((packet.start - t) / (n - m), self.nominal * (1 - self.CRYSTAL)), self.nominal * (1 + self.CRYSTAL))
+        self.recent.append((n, channel, packet.start))
+        self.origin, self.n = packet.start, n
+        if self.uid4 is None and self.turn() is not None:
+            if self.turn() != turn:
+                self.order, self.trust, self.learning = {}, {}, self.recent[0][0]
+                for m, ch, _ in self.recent:
+                    self.learn(m, ch)
+            else:
+                self.learn(n, channel)
+
+    def learn(self, n, channel):
+        spot = self.spot(n, self.turn())
+        if self.trust.get(spot, 0) <= 0:
+            self.order[spot], self.trust[spot] = channel, 1
+        elif self.order[spot] == channel:
+            self.trust[spot] = min(6, self.trust[spot] + 1)
+
+    def gave(self, packets):
+        """True if packets on this link's beat are its own, at places in its hop order it had not learned.
+
+        Another link in step with it would mostly be on the wrong channel for places that it has.
+        """
+        turn = self.turn()
+        if turn is None or self.uid4 is not None:
+            return False
+        known = [(self.order[spot], self.on_grid(p.frequency)) for p in packets
+                 for spot in [self.spot(self.place(p)[0], turn)] if spot in self.order]
+        return sum(a != b for a, b in known) < 0.25 * len(packets)
+
+    def pairs(self):
+        """The hops heard lately, as (hop number, channel)."""
+        turn, hops = self.turn(), {}
+        if turn is not None:
+            for n, channel, _ in self.recent:
+                hops.setdefault((n - turn) // self.hop_interval, Counter())[channel] += 1
+        return [(hop, max(c, key=c.get)) for hop, c in hops.items()]
+
+    def heard(self):
+        pairs = [(hop, ch) for hop, ch in self.pairs() if ch != self.BAND[2] // 2]
+        return np.array(pairs, int).reshape(-1, 2).T
+
+    def identify(self, teams, need=8):
+        """The registered ID whose hop order these packets follow: (ID, hops that agree, phase), or None.
+
+        Each ID is tried at every phase. It must explain a good share of what was
+        heard, not all of it: two links in step look like one at first. Naming
+        one of them fixes its hop order, and the other's packets no longer fit.
+        """
+        if self.uid4 is not None:
+            return None
+        # every ID has the sync channel at the same place, so it says nothing
+        packets = [(n, ch) for n, ch, _ in list(self.recent)[-160:] if ch != self.BAND[2] // 2]
+        if len(packets) < need:
+            return None
+        n, heard = np.array(packets).T
+        period, best = elrs.sequence_count(self.BAND[2]), (0,)
+        for turn in range(self.hop_interval):
+            spots = (np.arange(period)[:, None] + (n - turn) // self.hop_interval) % period
+            for _, uid in teams:
+                agree = (np.array(self.sequence(uid))[spots] == heard).sum(axis=1)
+                if agree.max() > best[0]:
+                    best = int(agree.max()), uid, int(agree.argmax()), turn
+        if not best[0]:
+            return None
+        # Packets of one hop come together, and the order repeats. So the evidence is how many
+        # different places in it agree: one coincidence that comes round again proves no more.
+        spots = (best[2] + (n - best[3]) // self.hop_interval) % period
+        fits = np.array(self.sequence(best[1]))[spots] == heard
+        agreeing = len(set(spots[fits].tolist()))
+        if agreeing < max(need, 0.35 * len(set(spots.tolist()))):
+            return None
+        _, uid, phase, self.known_turn = best
+        sequence = self.sequence(uid)
+        self.order = {spot: sequence[(phase + spot) % period] for spot in range(period)}
+        self.trust = dict.fromkeys(self.order, 6)
+        # drop what another link in step with this one sent, and keep to this one's beat
+        kept = [(n, ch, t) for n, ch, t in self.recent if self.order[self.spot(n, self.known_turn)] == ch]
+        # a few of the other's packets fit by chance, so take the beat that most agree on
+        self.interval = self.nominal
+        beat = statistics.median(t - n * self.interval for n, _, t in kept[-24:])
+        last = kept[-1][2]
+        kept = [(n, ch, t) for n, ch, t in kept
+                if abs(t - n * self.interval - beat) <= self.TOLERANCE + self.CRYSTAL * (last - t + 0.5)]
+        if kept:
+            self.recent = deque(kept, self.KEPT)
+            self.n = kept[-1][0]
+            self.origin = beat + self.n * self.interval
+        return uid, agreeing, phase
+
+    _sequences = {}
+
+    @classmethod
+    def sequence(cls, uid):
+        if uid not in cls._sequences:
+            cls._sequences[uid] = elrs.fhss_sequence(elrs.uid_seed(uid), cls.BAND[2])
+        return cls._sequences[uid]
+
+    @classmethod
+    def form(cls, pool, number, now):
+        pool = [p for p in pool if cls.on_grid(p.frequency) is not None]
+        for mode in ELRS_24_MODES:
+            _, interval, length, per_hop = mode
+            group = [p for p in pool if p.clean and abs(p.length - length) < cls.SLACK]
+            if len(group) < 3:
+                continue
+            if interval > cls.SPARSE:
+                # long packets are often cut short by others, but those that started well keep the beat too
+                group += [p for p in pool if not p.clean and p.length < length + cls.SLACK]
+            if len(group) < cls.NEEDED:
+                continue
+            group.sort(key=lambda p: p.start)
+            # the beat that most packets share
+            phase = np.array([p.start % interval for p in group])
+            order = np.argsort(phase)
+            ring = np.concatenate((phase[order], phase[order] + interval))
+            inside = np.searchsorted(ring, ring[:len(group)] + 4 * cls.TOLERANCE, "right") - np.arange(len(group))
+            at = int(inside.argmax())
+            mine = sorted((group[order[i % len(group)]] for i in range(at, at + int(inside[at]))), key=lambda p: p.start)
+            if len(mine) < cls.NEEDED or mine[-1].start - mine[0].start < 0.1 or sum(p.clean for p in mine) < 3:
+                continue
+            numbers = [round((p.start - mine[0].start) / interval) for p in mine]
+            channels = [cls.on_grid(p.frequency) for p in mine]
+            # packets of one hop follow each other on one channel: strays that happen to be in step do not
+            stays = sum(b == a + 1 and x == y for a, b, x, y in zip(numbers, numbers[1:], channels, channels[1:]))
+            if stays < 0.5 * (per_hop - 1) / per_hop * len(mine) or len(set(channels)) < 3:
+                continue
+            if mode is ELRS_24_MODES[0] and len({n % 2 for n in numbers}) == 1:
+                continue        # every second beat only: that is the slower mode
+            return cls(number, now, mode, mine[0].start, mine[0].start), mine
+        return None
+
+    @classmethod
+    def resembles(cls, packet):
+        """True if a packet could be from an ExpressLRS link that has not been made out yet."""
+        return (cls.WIDTH[0] <= packet.width <= cls.WIDTH[1] and cls.on_grid(packet.frequency) is not None
+                and any(abs(packet.length - mode[2]) < cls.SLACK for mode in ELRS_24_MODES))
+
+
 class FixedLink(Link):
     """Repeated signals that stay on one frequency."""
+
+    TAKES = (0, 200e3)
 
     def __init__(self, number, found_at, frequency, first):
         super().__init__(number, "Unknown", "stays on one frequency", found_at, first)
@@ -485,15 +750,6 @@ class FixedLink(Link):
 
     def same_radio(self, other):
         return abs(self.frequency - other.frequency) < 12000
-
-
-# packet widths that can start a link of a known type
-SIK_WIDTH, ELRS_WIDTH = (80e3, 140e3), (420e3, 600e3)
-
-
-def unfamiliar(width):
-    """True for a bandwidth that no link type here is known to use."""
-    return not any(low <= width <= high for low, high in (SIK_WIDTH, ELRS_WIDTH))
 
 
 class UnknownLink(Link):
@@ -533,7 +789,7 @@ class UnknownLink(Link):
             return None
         width = statistics.median(p.width for p in best)
         channels = {round(p.frequency / max(width / 2, 20e3)) for p in best}
-        if width < SIK_WIDTH[0] and len(channels) < cls.CHANNELS:
+        if width < HopLink.WIDTH[0] and len(channels) < cls.CHANNELS:
             return None
         length = statistics.median(p.length for p in best)
         link = cls(number, now, width, length, len(channels) > 2, min(p.start for p in best))
@@ -549,6 +805,7 @@ class LinkTracker:
     HOLD = 1.5          # seconds a new link's alert may wait for its ID: most have one by then
     WONDER = 6.0        # seconds to wait for an ID before comparing hop orders instead
     GIVE_UP = 15.0      # seconds after which a link is not compared with earlier ones any more
+    BROAD = 5e6         # wider than any link looked for here: Wi-Fi, mostly
 
     def __init__(self, low, high, network_ids=True, teams=()):
         self.low, self.high = low, high
@@ -564,6 +821,8 @@ class LinkTracker:
         self.number = 0
         # names count from 1 for each protocol; `names` also keeps those of links that have since been joined
         self.band, self.counts, self.names = band_code((low + high) / 2), Counter(), {}
+        # the link types to look for in this band
+        self.types = (Elrs24Link,) if self.band == "2.4" else (HopLink, ElrsLink)
         self.raised = False
         self.pending = []
         self.brief = []
@@ -573,16 +832,11 @@ class LinkTracker:
             if p.frequency - p.width / 2 < self.low or p.frequency + p.width / 2 > self.high:
                 p.link = 0      # only partly in view
                 continue
-            narrow, wide = 70e3 <= p.width <= 200e3, 380e3 <= p.width <= 600e3
             # the link that expected it comes first, and unknown types come last
             order = sorted(self.links, key=lambda x: isinstance(x, UnknownLink) or -(
-                narrow and x.active and isinstance(x, HopLink) and x.expects(p)))
+                x.active and isinstance(x, HopLink) and self._fits(x, p) and x.expects(p)))
             for link in order:
-                if link.active and (
-                        isinstance(link, HopLink) and narrow or
-                        isinstance(link, ElrsLink) and wide or
-                        isinstance(link, FixedLink) and p.width < 200e3 or
-                        isinstance(link, UnknownLink) and unfamiliar(p.width)) and link.matches(p):
+                if link.active and self._fits(link, p) and link.matches(p):
                     link.take(p)
                     break
             else:
@@ -605,13 +859,28 @@ class LinkTracker:
         events, self.events = self.events, []
         return events
 
+    def _fits(self, link, packet):
+        """True if a packet is as wide as this type of link sends them."""
+        if isinstance(link, UnknownLink):
+            return self._unfamiliar(packet)
+        return link.TAKES[0] <= packet.width <= link.TAKES[1]
+
+    def _unfamiliar(self, packet):
+        """True for a packet that no link type looked for in this band could have sent."""
+        if packet.width > self.BROAD:
+            return False
+        if Elrs24Link in self.types:
+            return not Elrs24Link.resembles(packet)
+        return not any(x.WIDTH[0] <= packet.width <= x.WIDTH[1] for x in self.types)
+
     def _form(self, now):
         while True:
             recent = [p for p in self.pool if p.begins and p.start > now - 3.2]
             clean = [p for p in recent if p.clean]
-            narrow = [p for p in recent if SIK_WIDTH[0] <= p.width <= SIK_WIDTH[1]]
-            wide = [p for p in clean if ELRS_WIDTH[0] <= p.width <= ELRS_WIDTH[1]]
-            found = HopLink.form(narrow, self.number + 1, now) or ElrsLink.form(wide, self.number + 1, now)
+            found = None
+            for kind in self.types:
+                right = [p for p in (clean if kind is ElrsLink else recent) if kind.WIDTH[0] <= p.width <= kind.WIDTH[1]]
+                found = found or kind.form(right, self.number + 1, now)
             if not found:
                 found = self._fixed(clean, now) or UnknownLink.form(self._unexplained(clean), self.number + 1, now)
             if not found:
@@ -624,6 +893,16 @@ class LinkTracker:
                 taken = {id(p) for p in mine}
                 for p in mine:
                     twin.take(p)
+                self.pool = [p for p in self.pool if id(p) not in taken]
+                continue
+            owner = next((x for x in self.links if x.active and isinstance(x, Elrs24Link) and isinstance(link, Elrs24Link)
+                          and x.same_beat(link) and x.gave(mine)), None)
+            if owner is not None:
+                owner.learning = owner.n        # there is more of its hop order to learn
+                taken = {id(p) for p in mine}
+                for p in mine:
+                    owner.count += 1
+                    p.link = owner.number
                 self.pool = [p for p in self.pool if id(p) not in taken]
                 continue
             again = next((x for x in self.links if type(x) is type(link) and not x.active
@@ -643,7 +922,7 @@ class LinkTracker:
             self.pool = [p for p in self.pool if id(p) not in taken]
             # sweep up anything else that now fits
             for p in list(self.pool):
-                if p.start > began - 0.3 and (p.width <= 200e3) != isinstance(link, ElrsLink) and link.matches(p):
+                if p.start > began - 0.3 and self._fits(link, p) and link.matches(p):
                     link.take(p)
                     self.pool.remove(p)
                     began = min(began, p.start)
@@ -782,6 +1061,14 @@ class LinkTracker:
                 link.uid4 = got[0]
                 link.team = next((name for name, uid in self.teams if uid == got[0]), None)
                 same = [x for x in self.links if x is not link and isinstance(x, ElrsLink) and x.same_radio(link)]
+                twin = next((x for x in same if x.active and x.same_beat(link)), None)
+                if twin is not None:
+                    # one transmitter that was listed twice, not two that clash
+                    self._announce(link, now)
+                    self.events.append({"kind": "merged", "t": link.began, "raised": now, "link": link.number, "into": twin.number})
+                    self._carry_over(twin, link)
+                    self.links.sort(key=lambda x: x.number)
+                    continue
                 clash = next((x for x in same if x.last >= link.began), None)
                 if same and clash is None and self._tells_apart(link):
                     self._came_back(max(same, key=lambda x: x.last), link, now)
@@ -803,7 +1090,7 @@ class LinkTracker:
         one wide packet, which starts when one of them was due.
         """
         known = [x for x in self.links if x.active]
-        return [p for p in clean if unfamiliar(p.width) and not any(x.due(p) for x in known)]
+        return [p for p in clean if self._unfamiliar(p) and not any(x.due(p) for x in known)]
 
     def _fixed(self, clean, now):
         groups = defaultdict(list)
