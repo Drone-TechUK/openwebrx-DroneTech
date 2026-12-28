@@ -9,7 +9,7 @@ from unittest import TestCase
 
 import numpy as np
 
-from owrx.monitor.elrs24 import Elrs24Link, Sweeper, Tracker
+from owrx.linkmonitor.elrs24 import Elrs24Link, Sweeper, Tracker
 
 
 def sweep(uid, teams, rate="LoRa 250 Hz", ppm=7.0, level=24.0, seconds=8, seed=3, need=8):

@@ -1,6 +1,6 @@
 """Simulated sessions for trying the link monitor without a radio.
 
-    python3 -m owrx.monitor.scenarios OUTPUT_FOLDER [scenario ...]
+    python3 -m owrx.linkmonitor.scenarios OUTPUT_FOLDER [scenario ...]
 """
 
 import json
@@ -9,10 +9,10 @@ import sys
 import time
 from multiprocessing import Pool
 
-from owrx.monitor.history import History
-from owrx.monitor.monitor import Monitor
-from owrx.monitor.recording import write
-from owrx.monitor.simulator import ElrsLink, KeyFob, NoiseBurst, Scene, SikLink
+from owrx.linkmonitor.history import History
+from owrx.linkmonitor.monitor import Monitor
+from owrx.linkmonitor.recording import write
+from owrx.linkmonitor.simulator import ElrsLink, KeyFob, NoiseBurst, Scene, SikLink
 
 LOW = (433050000, 434790000)
 HIGH = (865000000, 868000000)
@@ -158,7 +158,7 @@ def main(folder, wanted):
     jobs = [(folder, i) for i, s in enumerate(SCENARIOS) if not wanted or s["id"] in wanted]
     with Pool(min(4, os.cpu_count() or 1)) as pool:
         results = pool.map(run, jobs, chunksize=1)
-    from owrx.monitor import sweep_session
+    from owrx.linkmonitor import sweep_session
     results.append(sweep_session.build(folder))     # the 2.4 GHz ExpressLRS identification session
     with open(os.path.join(folder, "index.json"), "w") as f:
         json.dump(results, f, indent=1)

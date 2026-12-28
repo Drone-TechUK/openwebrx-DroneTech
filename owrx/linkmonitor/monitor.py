@@ -2,8 +2,8 @@
 
 import math
 
-from owrx.monitor.links import LinkTracker
-from owrx.monitor.packets import PacketFinder, Spectrum
+from owrx.linkmonitor.links import LinkTracker
+from owrx.linkmonitor.packets import PacketFinder, Spectrum
 
 
 class Monitor:

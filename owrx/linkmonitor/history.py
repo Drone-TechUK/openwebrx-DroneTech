@@ -11,7 +11,7 @@ import zlib
 
 import numpy as np
 
-from owrx.monitor.packets import BINS
+from owrx.linkmonitor.packets import BINS
 
 # name, spectrum rows in one step, faintest level worth keeping (dB)
 LEVELS = (("fine", 5, 4.0), ("middle", 45, 1.0), ("coarse", 450, 1.0))

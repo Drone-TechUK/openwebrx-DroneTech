@@ -1,7 +1,7 @@
 """Copies the monitor page beside simulated sessions, to view in any browser.
 
-    python3 -m owrx.monitor.scenarios SITE/recordings
-    python3 -m owrx.monitor.publish SITE
+    python3 -m owrx.linkmonitor.scenarios SITE/recordings
+    python3 -m owrx.linkmonitor.publish SITE
 """
 
 import os

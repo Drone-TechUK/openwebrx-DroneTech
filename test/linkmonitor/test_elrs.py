@@ -8,7 +8,7 @@ OnELRSBindMSP). So these tests treat the four-byte UID as the whole on-air ident
 import time
 from unittest import TestCase
 
-from owrx.monitor import elrs
+from owrx.linkmonitor import elrs
 
 
 class ElrsTest(TestCase):

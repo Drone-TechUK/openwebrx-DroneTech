@@ -7,7 +7,7 @@ frequency, how wide it was and how long it lasted.
 import statistics
 from collections import Counter, defaultdict
 
-from owrx.monitor import elrs, sik
+from owrx.linkmonitor import elrs, sik
 
 SIK_CHANNELS = sik.CHANNELS
 # time from one hop to the next, for the air rates people use, the usual one first

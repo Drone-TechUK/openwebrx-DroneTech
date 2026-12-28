@@ -11,9 +11,9 @@ import os
 
 import numpy as np
 
-from owrx.monitor import elrs
-from owrx.monitor.elrs24 import BAND, CHANNELS, Elrs24Link, Sweeper, Tracker, frequency_of
-from owrx.monitor.history import COUNTS_PER_DB, write_png
+from owrx.linkmonitor import elrs
+from owrx.linkmonitor.elrs24 import BAND, CHANNELS, Elrs24Link, Sweeper, Tracker, frequency_of
+from owrx.linkmonitor.history import COUNTS_PER_DB, write_png
 
 CENTRE = (BAND[0] + BAND[1]) // 2
 SPAN = BAND[1] - BAND[0]

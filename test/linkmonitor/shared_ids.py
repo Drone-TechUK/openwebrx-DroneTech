@@ -1,6 +1,6 @@
 """Measures how often two radio pairs on one network ID raise the warning.
 
-    python3 -m test.monitor.shared_ids [trials]
+    python3 -m test.linkmonitor.shared_ids [trials]
 """
 
 import sys
@@ -8,8 +8,8 @@ from multiprocessing import Pool
 
 import numpy as np
 
-from owrx.monitor.monitor import Monitor
-from owrx.monitor.simulator import Scene, SikLink
+from owrx.linkmonitor.monitor import Monitor
+from owrx.linkmonitor.simulator import Scene, SikLink
 
 LOW, STARTS = (433050000, 434790000), 3
 

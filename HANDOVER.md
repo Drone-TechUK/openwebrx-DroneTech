@@ -42,7 +42,7 @@ Everything below stays inside that scope.
 
 ## 2. What exists today
 
-### Architecture (all under `owrx/monitor/`)
+### Architecture (all under `owrx/linkmonitor/`)
 
 A clean pipeline; the detector runs identically on simulated and real input:
 
@@ -62,7 +62,7 @@ raw 8-bit I/Q  →  Spectrum (FFT + noise floor)  →  PacketFinder (bursts → 
 | `monitor.py` | `Monitor` ties Spectrum + PacketFinder + LinkTracker together. |
 | `history.py` | Waterfall as greyscale PNG tiles at three zoom levels. |
 | `scenarios.py`, `sweep_session.py`, `recording.py`, `publish.py` | Build the simulated viewer sessions and write recordings the page can open. |
-| `test/monitor/` | 30 tests, all passing (2 added with the live ELRS identification). `accuracy.py` / `shared_ids.py` are measurement harnesses. |
+| `test/linkmonitor/` | 30 tests, all passing (2 added with the live ELRS identification). `accuracy.py` / `shared_ids.py` are measurement harnesses. |
 
 ### Frontend (`htdocs/monitor/`)
 
@@ -317,5 +317,5 @@ cybersecurity tasks."* The work then completed on 4.8 with all tests passing.
 - **Viewer artifacts from the first session:** "RF link monitor: plan and
   specification", "RF link monitor: getting started guide", and the live
   simulation. Reconcile this handover with the plan/spec doc.
-- **Run the sims:** `python3 -m owrx.monitor.scenarios SITE/recordings` then
-  `python3 -m owrx.monitor.publish SITE`; tests: `python3 -m unittest discover test`.
+- **Run the sims:** `python3 -m owrx.linkmonitor.scenarios SITE/recordings` then
+  `python3 -m owrx.linkmonitor.publish SITE`; tests: `python3 -m unittest discover test`.

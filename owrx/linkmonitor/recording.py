@@ -4,7 +4,7 @@ import csv
 import json
 import os
 
-from owrx.monitor.history import COUNTS_PER_DB
+from owrx.linkmonitor.history import COUNTS_PER_DB
 
 
 def describe(link):

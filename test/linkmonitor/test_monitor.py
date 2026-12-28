@@ -2,12 +2,12 @@ import os
 import tempfile
 from unittest import TestCase
 
-from owrx.monitor.history import History, write_png
-from owrx.monitor.links import LinkTracker
-from owrx.monitor.monitor import Monitor
-from owrx.monitor.packets import Packet
-from owrx.monitor import sik
-from owrx.monitor.simulator import ElrsLink, KeyFob, NoiseBurst, Scene, SikLink
+from owrx.linkmonitor.history import History, write_png
+from owrx.linkmonitor.links import LinkTracker
+from owrx.linkmonitor.monitor import Monitor
+from owrx.linkmonitor.packets import Packet
+from owrx.linkmonitor import sik
+from owrx.linkmonitor.simulator import ElrsLink, KeyFob, NoiseBurst, Scene, SikLink
 
 LOW, HIGH = (433050000, 434790000), (865000000, 868000000)
 

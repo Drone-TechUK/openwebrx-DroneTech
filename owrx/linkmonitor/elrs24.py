@@ -14,7 +14,7 @@ strengths, sweep timing and missed packets are assumptions, not measurements.
 
 import numpy as np
 
-from owrx.monitor import elrs
+from owrx.linkmonitor import elrs
 
 BAND = (2400400000, 2479400000)
 CHANNELS = 80
