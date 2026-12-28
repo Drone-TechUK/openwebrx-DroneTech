@@ -7,6 +7,8 @@ frequency, how wide it was and how long it lasted.
 import statistics
 from collections import Counter, defaultdict
 
+import numpy as np
+
 from owrx.linkmonitor import elrs, sik
 
 SIK_CHANNELS = sik.CHANNELS
@@ -27,6 +29,9 @@ class Link:
         self.began = first      # the first packet since it last came on the air
         self.active = True
         self.waiting = None     # an alert held back while the link is identified
+        self.team = None        # who registered its ID
+        # earlier links this may be: [numbers], "likely" or "possibly", and when that was said
+        self.like, self.sure, self.suspected, self.compared = None, None, None, False
         self.count = 0
         self.levels = []
         self.frequencies = Counter()
@@ -355,7 +360,7 @@ class ElrsLink(Link):
         self.hop_interval = ELRS_HOP.get(rate, 4)
         self.reference = first
         self.hops = {}
-        self.uid4, self.team, self.identified = None, None, None
+        self.uid4, self.identified = None, None
 
     def take(self, packet):
         super().take(packet)
@@ -381,6 +386,30 @@ class ElrsLink(Link):
 
     def label(self):
         return "%s · %s" % (":".join("%02x" % b for b in self.uid4), self.team) if self.uid4 else None
+
+    def heard(self):
+        """The hops heard so far, as arrays of hop numbers and channels, without the sync channel."""
+        pairs = [(hop, max(v, key=v.get)) for hop, v in self.hops.items()]
+        pairs = [(hop, ch) for hop, ch in pairs if ch != ELRS_868_BAND[2] // 2]
+        return np.array(pairs, int).reshape(-1, 2).T
+
+    def same_pattern(self, other, need=12):
+        """True if both follow one hop order, whoever it belongs to.
+
+        The order repeats, so what the earlier link did at each place in it is
+        lined up with the later one at every possible phase.
+        """
+        period = elrs.sequence_count(ELRS_868_BAND[2])
+        hops, channels = self.heard()
+        order = np.full(period, -1)
+        order[hops % period] = channels
+        hops, channels = other.heard()
+        if len(hops) < need:
+            return False
+        there = order[(np.arange(period)[:, None] + hops) % period]
+        agree, known = (there == channels).sum(axis=1), (there >= 0).sum(axis=1)
+        best = int(agree.argmax())
+        return bool(agree[best] >= max(need, 0.6 * len(hops)) and agree[best] >= 0.85 * known[best])
 
     def late(self, packet):
         x = (packet.start - self.origin) / self.interval
@@ -473,6 +502,7 @@ class UnknownLink(Link):
 
     @classmethod
     def alike(cls, packet, width, length):
+        """`packet` may also be another unknown link: it has a width and a length too."""
         return abs(packet.width - width) < cls.ALIKE * width and abs(packet.length - length) < cls.ALIKE * length
 
     def matches(self, packet):
@@ -496,9 +526,6 @@ class UnknownLink(Link):
         mine = [p for p in best if link.matches(p)]
         return (link, mine) if len(mine) >= cls.NEEDED else None
 
-    def same_radio(self, other):
-        # width and length describe a type of radio, not one radio
-        return False
 
 
 class LinkTracker:
@@ -506,14 +533,19 @@ class LinkTracker:
     SILENT = 3.0        # seconds without a packet before a link has stopped
     SETTLING = 5.0      # links found this early were already on the air
     HOLD = 1.5          # seconds a new link's alert may wait for its ID: most have one by then
+    WONDER = 6.0        # seconds to wait for an ID before comparing hop orders instead
+    GIVE_UP = 15.0      # seconds after which a link is not compared with earlier ones any more
 
     def __init__(self, low, high, network_ids=True, teams=()):
         self.low, self.high = low, high
         # working out an ID says something about who is transmitting: get consent
         self.network_ids = network_ids
-        self.teams = list(teams)       # (name, four-byte ID) of registered ExpressLRS links
+        # registered links, as (name, ID): four bytes for ExpressLRS, a number for a SiK network
+        self.teams = [(name, uid) for name, uid in teams if not isinstance(uid, int)]
+        self.networks = {uid: name for name, uid in teams if isinstance(uid, int)}
         self.checked, self.warned, self.seen = 0.0, set(), set()
-        self.shared = set()     # IDs heard from two links at once
+        # IDs heard from two links at once, or registered by two teams
+        self.shared = {uid for uid, n in Counter(uid for _, uid in teams).items() if n > 1}
         self.links, self.pool, self.events = [], [], []
         self.number = 0
         self.raised = False
@@ -546,6 +578,7 @@ class LinkTracker:
             self._identify(now)
             if self.teams:
                 self._identify_elrs(now)
+            self._suspect(now)
         for link in self.links:
             if link.waiting and now >= link.began + self.HOLD:
                 self._announce(link, now)
@@ -578,7 +611,7 @@ class LinkTracker:
                 self.pool = [p for p in self.pool if id(p) not in taken]
                 continue
             again = next((x for x in self.links if type(x) is type(link) and not x.active
-                          and x.same_radio(link) and self._tells_apart(x)), None)
+                          and self._tells_apart(x) and x.same_radio(link)), None)
             if again is not None:
                 self._carry_over(again, link)
                 kind = "resumed"
@@ -612,20 +645,58 @@ class LinkTracker:
     def _tells_apart(self, link):
         """True if this link's ID can prove that a returning link is the same one.
 
-        An ID that is the factory setting, or that two links have used at once,
-        only shows that the settings match. Without an ID there is no proof.
+        Only an ID that one team has registered does. The factory setting, or an
+        ID that two links have used at once, only shows that the settings match.
         """
         if isinstance(link, HopLink):
-            return link.network not in (None, sik.FACTORY_ID) and link.network not in self.shared
+            return link.network in self.networks and link.network != sik.FACTORY_ID and link.network not in self.shared
         if isinstance(link, ElrsLink):
             return link.uid4 is not None and link.uid4 not in self.shared
-        return True
+        return False
+
+    def _suspect(self, now):
+        """Say which earlier link a new one may be, when there is no proof."""
+        for link in self.links:
+            if not link.active or link.compared:
+                continue
+            away = [x for x in self.links if type(x) is type(link) and x.last < link.began]
+            sure, waited = "possibly", now - link.began
+            if isinstance(link, HopLink):
+                if link.network is not None:
+                    like = [x for x in away if x.network == link.network]
+                    why = ("factory" if link.network == sik.FACTORY_ID else
+                           "shared" if link.network in self.shared else "unregistered")
+                    sure = "likely" if why == "unregistered" else sure
+                    if not like:
+                        # an earlier link may have gone before its ID was known
+                        like, sure, why = [x for x in away if x.network is None and x.same_radio(link)], "possibly", "order"
+                elif waited < self.WONDER:
+                    continue
+                else:
+                    like, why = [x for x in away if x.same_radio(link)], "order"
+            elif isinstance(link, ElrsLink):
+                if link.uid4 is not None:
+                    like, why = [x for x in away if x.same_radio(link)], "shared"
+                else:
+                    like, sure, why = [x for x in away if x.uid4 is None and x.same_pattern(link)], "likely", "pattern"
+                    if not like and waited < self.GIVE_UP:
+                        continue
+            elif isinstance(link, FixedLink):
+                like, why = [x for x in away if x.same_radio(link)], "frequency"
+            else:
+                like, why = [x for x in away if x.alike(link, x.width, x.length)], "shape"
+            link.compared = True
+            if like:
+                link.like, link.sure, link.suspected = sorted(x.number for x in like), sure, now
+                self.events.append({"kind": "suspected", "t": link.began, "raised": now, "link": link.number,
+                                    "like": link.like, "sure": sure, "why": why})
 
     def _carry_over(self, old, link):
         """Give a link that has come back its old number, ID and history."""
         link.number, link.first, link.found_at = old.number, old.first, old.found_at
         link.count += old.count
-        link.identified = getattr(old, "identified", None)
+        link.identified, link.team = getattr(old, "identified", None), old.team
+        link.compared = True
         if isinstance(link, HopLink):
             link.network = old.network
         self.links.remove(old)
@@ -652,6 +723,11 @@ class LinkTracker:
                         and x.network == link.network and self._tells_apart(x)), None)
             if old is not None:
                 self._came_back(old, link, now)
+            if link in self.links and link.team != self.networks.get(link.network):
+                link.team = self.networks.get(link.network)
+                if link.team:
+                    self.events.append({"kind": "identified", "t": link.first, "raised": now, "link": link.number,
+                                        "label": "%d · %s" % (link.network, link.team)})
         self.seen.update(x.network for x in hops if x.network is not None)
         for i, a in enumerate(hops):
             for b in hops[i + 1:]:

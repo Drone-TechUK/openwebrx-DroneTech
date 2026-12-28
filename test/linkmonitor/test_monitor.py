@@ -107,8 +107,8 @@ class MonitorTest(TestCase):
         self.assertEqual(len(monitor.tracker.links), 4)
 
     def test_link_that_returns_keeps_its_number(self):
-        monitor = listen(433920000, [SikLink(61, LOW, 0, 5, duty=10), SikLink(61, LOW, 10, duty=10)], 14)
-        self.assertEqual(kinds(monitor), ["present", "stopped", "resumed"])
+        monitor = listen(433920000, [SikLink(61, LOW, 0, 5, duty=10), SikLink(61, LOW, 10, duty=10)], 14, teams=[("Osprey", 61)])
+        self.assertEqual(kinds(monitor), ["present", "identified", "stopped", "resumed"])
         self.assertEqual([x.network for x in monitor.tracker.links], [61])
 
     def test_control_link_is_told_from_telemetry(self):
@@ -149,7 +149,7 @@ class ReturningLinkTest(TestCase):
     """A link that comes back keeps its row only if its ID proves it is the same one."""
 
     AQUILA, KESTREL = (0x12, 0x34, 0x56, 0x78), (0x5C, 0xB2, 0x19, 0x40)
-    TEAMS = [("Aquila", AQUILA), ("Kestrel", KESTREL)]
+    TEAMS = [("Aquila", AQUILA), ("Kestrel", KESTREL), ("Osprey", 61)]
 
     def elrs(self, sources, seconds, hear=follow):
         return hear(866425000, sources, seconds, rate=6500000, teams=self.TEAMS)
@@ -169,7 +169,7 @@ class ReturningLinkTest(TestCase):
         late = 0
         for seed in (5, 7, 24, 35):
             monitor = follow(433920000, [SikLink(103, LOW, duty=10, ppm=-3), SikLink(61, LOW, 0, 9, duty=10, ppm=7),
-                                         SikLink(61, LOW, 15, duty=10, ppm=7)], 24, rate=2400000, seed=seed)
+                                         SikLink(61, LOW, 15, duty=10, ppm=7)], 24, rate=2400000, seed=seed, teams=self.TEAMS)
             self.assertEqual(sorted(x.network for x in monitor.tracker.links), [61, 103], seed)
             self.assertIn("resumed", kinds(monitor), seed)
             late += "started" in kinds(monitor)
@@ -216,17 +216,55 @@ class ReturningLinkTest(TestCase):
         first = SikLink(sik.FACTORY_ID, LOW, 0, 5, duty=10, crystals=(5, -3))
         other = SikLink(sik.FACTORY_ID, LOW, 10, duty=10, crystals=(-8, 9), ppm=12)
         monitor = follow(433920000, [first, other], 14)
-        self.assertEqual(kinds(monitor), ["present", "stopped", "started"])
+        self.assertEqual(kinds(monitor), ["present", "stopped", "started", "suspected"])
         self.assertEqual([x.number for x in monitor.tracker.links], [1, 2])
+        self.assertEqual((monitor.tracker.links[1].like, monitor.tracker.links[1].sure), ([1], "possibly"))
+
+    def test_registering_the_factory_id_changes_nothing(self):
+        monitor = follow(433920000, [SikLink(sik.FACTORY_ID, LOW, 0, 5, duty=10), SikLink(sik.FACTORY_ID, LOW, 10, duty=10)], 14,
+                         teams=[("Osprey", sik.FACTORY_ID)])
+        self.assertNotIn("resumed", kinds(monitor))
+
+    def test_an_id_two_teams_registered_proves_nothing(self):
+        monitor = follow(433920000, [SikLink(61, LOW, 0, 5, duty=10), SikLink(61, LOW, 10, duty=10)], 14,
+                         teams=[("Osprey", 61), ("Kite", 61)])
+        self.assertNotIn("resumed", kinds(monitor))
+        self.assertEqual(monitor.tracker.links[1].sure, "possibly")
+
+    def test_an_unregistered_sik_link_that_returns_is_only_likely(self):
+        monitor = follow(433920000, [SikLink(61, LOW, 0, 5, duty=10), SikLink(61, LOW, 10, duty=10)], 16)
+        self.assertEqual(kinds(monitor), ["present", "stopped", "started", "suspected"])
+        first, second = monitor.tracker.links
+        self.assertEqual((first.active, first.like), (False, None))
+        self.assertEqual((second.active, second.like, second.sure), (True, [1], "likely"))
+
+    def test_an_unregistered_elrs_link_that_returns_is_only_likely(self):
+        stranger = (0xAA, 0xBB, 0xCC, 0xDD)
+        for centre, rate in ((866425000, 6500000), (866500000, 2400000)):
+            monitor = follow(centre, [ElrsLink(stranger, 100, 0, 14, ppm=4), ElrsLink(stranger, 100, 19, ppm=4)], 32,
+                             rate=rate, teams=self.TEAMS)
+            self.assertEqual(kinds(monitor), ["present", "stopped", "started", "suspected"], rate)
+            self.assertEqual((monitor.tracker.links[1].like, monitor.tracker.links[1].sure), ([1], "likely"))
+
+    def test_a_different_elrs_link_is_not_taken_for_an_earlier_one(self):
+        monitor = follow(866425000, [ElrsLink((0xAA, 0xBB, 0xCC, 0xDD), 100, 0, 14), ElrsLink((0xAA, 0xBB, 0xCC, 0xDE), 100, 19)],
+                         38, teams=self.TEAMS)
+        self.assertEqual(kinds(monitor), ["present", "stopped", "started"])
+
+    def test_a_fixed_signal_that_returns_is_only_possible(self):
+        monitor = follow(433920000, [Hopper([433.5e6], 100e3, 0.01, 0.1, 0, 5), Hopper([433.5e6], 100e3, 0.01, 0.1, 12)], 18,
+                         rate=2400000)
+        self.assertEqual([(x.number, x.like, x.sure) for x in monitor.tracker.links], [(1, None, None), (2, [1], "possibly")])
 
     def test_an_id_two_links_have_used_proves_nothing_later(self):
         monitor = follow(433920000, [SikLink(61, LOW, duty=10), SikLink(61, LOW, 3, 8, duty=10, ppm=6),
-                                     SikLink(61, LOW, 14, duty=10, ppm=6)], 18, seed=2)
+                                     SikLink(61, LOW, 14, duty=10, ppm=6)], 18, seed=2, teams=self.TEAMS)
         self.assertIn("shared-id", kinds(monitor))
         self.assertNotIn("resumed", kinds(monitor))
 
     def test_a_link_that_returns_is_listed_while_it_is_away(self):
-        monitor = follow(433920000, [SikLink(61, LOW, 0, 4, duty=10), SikLink(61, LOW, 9, duty=10)], 11)
+        monitor = follow(433920000, [SikLink(61, LOW, 0, 4, duty=10), SikLink(61, LOW, 9, duty=10)], 13, teams=self.TEAMS)
+        self.assertEqual([x.number for x in monitor.tracker.links], [1])
         self.assertLess(monitor.tracker.links[0].found_at, 4)
 
 

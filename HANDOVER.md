@@ -66,28 +66,39 @@ raw 8-bit I/Q  →  Spectrum (FFT + noise floor)  →  PacketFinder (bursts → 
 | `monitor.py` | `Monitor` ties Spectrum + PacketFinder + LinkTracker together. |
 | `history.py` | Waterfall as greyscale PNG tiles at three zoom levels. |
 | `scenarios.py`, `sweep_session.py`, `recording.py`, `publish.py` | Build the simulated viewer sessions and write recordings the page can open. |
-| `test/linkmonitor/` | 47 tests, all passing. `accuracy.py` / `shared_ids.py` are measurement harnesses. |
+| `test/linkmonitor/` | 53 tests, all passing. `accuracy.py` / `shared_ids.py` are measurement harnesses. |
 
 ### Frontend (`htdocs/monitor/`)
 
 `index.html` + `monitor.css` + `monitor.js`, laid out as asked on 2026-12-28:
 
+- **Top row:** links on the air, clock, playback, then a **Simulation** button that
+  opens the session menu and its description, the Notifications and Sound switches and
+  the sidebar button.
 - **One waterfall per band, stacked:** 433 MHz, 868–915 MHz and 2.4 GHz. They share
   one clock (pause, speed, marks), but each has its own zoom, scroll and "Back to
-  live" (`class Band`). `size()` shares the height of the window between them. A band
-  without a receiver in the session is a thin "Not monitored" row.
-- **Sidebar**, shown or hidden from the header, with two tabs: **Link List** and
-  **Timeline**. The Link List has one row per link, grouped by band: colour, kind,
-  ID, range, times, strength and a packet strip. A row stays when its link goes off
-  the air, greyed (`.off`).
+  live" (`class Band`). Each has a **checkbox** (active: listened to, listed, counted
+  and able to raise alerts) and a **collapse button** (still active, but a small row).
+  `size()` shares the height of the window between the open ones. An active band that
+  nothing receives keeps an empty waterfall (`Band.blank`).
+- **Sidebar**, shown or hidden, with two tabs: **Link List** and **Timeline**. The Link
+  List has one row per link, grouped by band. Its state is written beside the name:
+  green "On the air" or "On the air again, ID matched", yellow "On the air, likely link
+  4" or "possibly link 3", grey "Off the air".
 - **Notifications** float over the page as toasts (`raise()`), so nothing moves. The
-  Notifications switch turns them and their sound off; the Timeline still records
-  everything. The switch, the tab and the sidebar are remembered in the browser.
-- Events rendered: `present`, `started`, `stopped`, `resumed`, `identified`,
-  `shared-id`, `noise-up/down`, `brief`. CSV export of both tabs.
-- A session is one recording, or several with `parts` in `index.json` (see `FIELD` in
-  `scenarios.py`). `recording.share_numbers` gives the bands one list of link numbers.
-  A live version needs the same: one source of numbers for all the trackers.
+  switch turns them and their sound off; the Timeline still records everything.
+- Choices (bands, collapsed bands, tab, sidebar, notifications) are remembered in the
+  browser. CSV export of both tabs.
+- Events rendered: `present`, `started`, `stopped`, `resumed`, `suspected`,
+  `identified`, `shared-id`, `noise-up/down`, `brief`.
+- A session lists its recordings in `parts` in `index.json`, one per band.
+  `recording.share_numbers` gives the bands one list of link numbers. A live version
+  needs the same: one source of numbers for all the trackers.
+
+**Simulated sessions** (`scenarios.py`), each on all three bands: three bands at once,
+is it the same link, two radios on one ID, signals it cannot name, interference on one
+band, a busy field, an empty field. The 2.4 GHz band comes from `sweep_session.py`, a
+model that skips the packet detector and flies one link at a time.
 
 ### What is committed on `dronetech`
 
@@ -110,7 +121,7 @@ still uncommitted — it has since landed):
   the live path handles the 868 band, which fits one receiver window. Bringing
   2.4 GHz identification into the live monitor (sweeping + stitching across
   windows, and separating simultaneous links) is still open.
-- The whole frontend and 47 passing tests.
+- The whole frontend and 53 passing tests.
 
 **"Live" means the code path, not a receiver.** Nothing connects the monitor to a
 radio yet: it has only been fed simulated samples. At 2.4 GHz, `elrs24.py` starts
@@ -125,7 +136,7 @@ and two links on the air at once are not separated (0 of 12 trials named either)
   (`_came_back`), and `Monitor._renumber` gives the packets the old number.
 - **SiK factory ID.** A different pair on ID 25 was reported as the first one coming
   back. An ID now proves a return only if it is not 25 and has not been heard from
-  two links at once (`_tells_apart`).
+  two links at once (`_tells_apart`). Later the same day: and only if registered.
 - **ExpressLRS ID in a narrow view.** `match_offset` counted the sync channel, which
   every ID uses at the same place, so three channels in view never gave an ID.
 - **Unfamiliar widths.** Packets that fitted no known width vanished without a trace.
@@ -241,9 +252,8 @@ The `same_radio()` methods decide whether a returning link is an existing one:
   "new link" alert waits up to 1.5 s for it. This is correct positive re-ID; a link whose ID was never recovered
   will not be merged on rate alone (good — that is the honest behaviour).
 - `FixedLink.same_radio`: within 12 kHz of frequency — weak; a placeholder for
-  genuinely unidentified fixed-frequency signals. It still merges silently, and
-  should move to the yellow state in §5.
-- `UnknownLink.same_radio`: always False. Width and length describe a type of radio.
+  genuinely unidentified fixed-frequency signals. It is weak evidence
+  and never proves anything, so a return is only "possibly" the same (§5).
 
 **Action for the new session:** for the protocols still to come that have **no
 recoverable ID** (Crossfire, Tracer, FASST, DJI, or any Layer-B-only link), do
@@ -262,6 +272,15 @@ pursuing, and keep it consent-bound.
 ---
 
 ## 5. UI concept — green / grey / green-again
+
+> **Built on 2026-12-28.** The user decided that a row goes green again only for a
+> **registered** ID: `teams` holds four-byte ExpressLRS IDs and SiK network numbers.
+> Every other return gets a row of its own, marked "likely" (same unregistered ID or
+> hop order) or "possibly" (factory or shared ID, hop order too short, or only the
+> frequency or packet shape). See `LinkTracker._tells_apart` and `_suspect`. No
+> percentages, until real recordings can back them up. In simulation, 116 of 120
+> returning radios were marked likely and none of 120 different radios was. The rest of
+> this section is the original brief.
 
 The requested behaviour:
 
@@ -329,15 +348,19 @@ cybersecurity tasks."* The work then completed on 4.8 with all tests passing.
 
 1. **Scope first:** build the all-protocol detect+classify+fingerprint core, or
    target named protocols first (FrSky ACCST and Crossfire are the likely
-   event-relevant pair)?
+   event-relevant pair)? *(Agreed on 2026-12-28: the core first, aimed at 2.4 GHz. The
+   2027 rules put aircraft control there, so Crossfire is not a target.)*
 2. **Live 2.4 GHz ExpressLRS** — fold the sweep/stitch path into the continuous
    live monitor (and handle simultaneous links), or leave 2.4 GHz to the viewer
-   session for now?
+   session for now? *(Agreed: yes, but stay on one 20 MHz slice instead of sweeping, and
+   separate simultaneous links by timing before matching. Not started.)*
 3. **Re-ID confidence model** for the ID-less protocols still to come
    (bool → confidence) — agree the thresholds and the yellow "suspected"
    treatment before building the UI states. (ELRS/SiK already do positive re-ID.)
-4. **Spektrum DSSS** front-end — worth the separate detector, or defer?
-5. **Real-radio bring-up** — nothing has run on a real SDR or a Pi yet; all
+   *(Agreed and built on 2026-12-28, see §5.)*
+4. **Spektrum DSSS** front-end — deferred until a team registers a Spektrum radio.
+5. **Real-radio bring-up** — on hold: the user has an RTL-SDR but no Pi or HackRF, and
+   wants to stay with simulation until they report hardware. Nothing has run on a real SDR or a Pi yet; all
    results are from the firmware-faithful simulator.
 
 ---
@@ -356,5 +379,5 @@ cybersecurity tasks."* The work then completed on 4.8 with all tests passing.
 - **Viewer artifacts from the first session:** "RF link monitor: plan and
   specification", "RF link monitor: getting started guide", and the live
   simulation. Reconcile this handover with the plan/spec doc.
-- **Run the sims:** `python3 -m owrx.linkmonitor.scenarios SITE/recordings` then
+- **Run the sims:** `python3 -m owrx.linkmonitor.scenarios SITE/recordings [session ...]` then
   `python3 -m owrx.linkmonitor.publish SITE`; tests: `python3 -m unittest discover test`.

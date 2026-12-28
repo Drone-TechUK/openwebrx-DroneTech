@@ -11,7 +11,7 @@ import sys
 PAGE = os.path.join(os.path.dirname(__file__), "..", "..", "htdocs", "monitor")
 
 HEAD = """<title>RF link monitor</title>
-<meta name="claude:search" content="A simulated radio link monitor for telemetry and control links. It stacks a live waterfall for each band, 433 MHz, 868 to 915 MHz and 2.4 GHz, and each zooms on its own from the whole session to a single packet. A sidebar holds the Link List and a Timeline, and pop-up notifications report new links. It names links by ID and warns when two share one. Pick a session, pause, zoom, look back, add marks and save CSV files.">
+<meta name="claude:search" content="A simulated radio link monitor for telemetry and control links. It stacks a live waterfall for each band, 433 MHz, 868 to 915 MHz and 2.4 GHz, and each zooms on its own from the whole session to a single packet. Tick the bands to listen to, or collapse one to a small row. A sidebar holds the Link List and a Timeline, and pop-ups report new links. A link that returns with a registered ID goes green again; other returns are marked likely or possible. Pick a simulation, pause, zoom and save CSV files.">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&display=swap">"""
 
 

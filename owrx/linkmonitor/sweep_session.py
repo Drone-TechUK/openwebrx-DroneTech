@@ -1,9 +1,10 @@
-"""Builds a viewer session that sweeps 2.4 GHz and identifies ExpressLRS links.
+"""Builds the 2.4 GHz band of a simulated session, where ExpressLRS links are named.
 
-The receiver steps a 20 MHz window across the 80 MHz band. Two teams fly in
-turn; each link's four-byte ID is worked out from its hop pattern and matched to
-the registered team within a couple of seconds. The output is the same shape of
-recording the live monitor writes, so the existing page shows it.
+The receiver steps a 20 MHz window across the 80 MHz band. Each link's four-byte
+ID is worked out from its hop pattern and matched to the registered teams. The
+output is the same shape of recording the live monitor writes, so the page shows
+it, but no signal is rendered and the packet detector is not used. One link flies
+at a time, because two at once are not told apart yet.
 """
 
 import json
@@ -11,28 +12,15 @@ import os
 
 import numpy as np
 
-from owrx.linkmonitor import elrs
-from owrx.linkmonitor.elrs24 import BAND, CHANNELS, Elrs24Link, Sweeper, Tracker, frequency_of
+from owrx.linkmonitor.elrs24 import BAND, Elrs24Link, Sweeper, Tracker, frequency_of
 from owrx.linkmonitor.history import COUNTS_PER_DB, write_png
 
 CENTRE = (BAND[0] + BAND[1]) // 2
 SPAN = BAND[1] - BAND[0]
 BINS = 256
-SECONDS = 70
 FINE = 0.02                       # seconds per fine waterfall pixel
 LEVELS = (("fine", 1, FINE), ("middle", 9, FINE * 9), ("coarse", 90, FINE * 90))
-
-TEAMS = [
-    {"name": "Team 3 Aquila", "uid": (0xA3, 0x1F, 0x4C, 0x88)},
-    {"name": "Team 7 Kestrel", "uid": (0x5C, 0xB2, 0x19, 0x40)},
-    {"name": "Team 1 Falcon", "uid": (0x22, 0x9D, 0xE1, 0x05)},
-    {"name": "Team 9 Harrier", "uid": (0xF0, 0x3A, 0x77, 0xCA)},
-    {"name": "Team 4 Merlin", "uid": (0x11, 0x6B, 0x8E, 0x2F)},
-]
-FLIGHTS = [
-    {"team": 0, "rate": "LoRa 250 Hz", "start": 0.0, "stop": 34.0, "ppm": 6, "level": 25},
-    {"team": 1, "rate": "FLRC 500 Hz", "start": 39.0, "stop": 70.0, "ppm": -8, "level": 23},
-]
+ALERT, SILENT = 0.5, 3.0          # seconds to report a new link, and to call one stopped
 
 
 def _bin(frequency):
@@ -49,7 +37,7 @@ def _tiles(folder, detections, sweeper, seconds):
         if window:
             a = _bin(window[0])
             fine[r, max(0, a):a + window_bins] = 5 * COUNTS_PER_DB   # the window being heard
-    for t, channel, link in detections:
+    for t, channel, _ in detections:
         r = int(t / FINE)
         if 0 <= r < rows:
             b = _bin(frequency_of(channel))
@@ -62,74 +50,64 @@ def _tiles(folder, detections, sweeper, seconds):
     return out
 
 
-def build(site, name="elrs24", flights=FLIGHTS, seconds=SECONDS, **about):
+def build(site, name, flights, seconds, teams, **about):
+    """Write the band's recording, and return its score.
+
+    A flight is a dict: uid (four bytes), rate, start, stop, ppm and level. `teams`
+    are the registered (name, ID) pairs.
+    """
     folder = os.path.join(site, name)
     os.makedirs(folder, exist_ok=True)
     sweeper = Sweeper(dwell=0.04, retune=0.008, miss=0.15, seed=11)
-    detections, links, events, states = [], [], [], []
+    detections, links, events, on_air = [], [], [], []
     rng = np.random.default_rng(11)
-    registered = [t["uid"] for t in TEAMS]
-    for i, flight in enumerate(flights, 1):
-        team = TEAMS[flight["team"]]
-        link = Elrs24Link(team["uid"], flight["rate"], flight["start"], flight["stop"], flight["level"], flight["ppm"])
-        packets = link.packets(seconds, rng)
-        dets = sweeper.detections(packets)
-        for t, ch in dets:
+    names = {uid: team for team, uid in teams if not isinstance(uid, int)}
+    for flight in flights:
+        start, stop = flight["start"], flight["stop"]
+        packets = Elrs24Link(flight["uid"], flight["rate"], start, stop, flight["level"], flight["ppm"]).packets(seconds, rng)
+        heard = [(t, ch) for t, ch in sweeper.detections(packets)]
+        got = Tracker(list(names), need=8).identify(heard)
+        label = "%s · %s" % (":".join("%02x" % b for b in got[0]), names[got[0]]) if got else None
+        named = max(got[2], start + ALERT) if got else None
+        link = next((x for x in links if label and x["idLabel"] == label), None)
+        if link:
+            # its registered ID proves that it is the earlier link, back again
+            events.append({"kind": "resumed", "t": start, "raised": round(named, 2), "link": link["number"]})
+            link["last"] = stop
+        else:
+            link = {
+                "number": len(links) + 1, "kind": "ExpressLRS 2.4 GHz", "detail": flight["rate"],
+                "first": start, "found": start + ALERT, "last": stop, "active": True, "packets": 0,
+                "low": int(BAND[0]), "high": int(BAND[1]), "network": None, "team": names[got[0]] if got else None,
+                "identified": round(named, 2) if got else None, "idLabel": label, "like": None, "sure": None, "suspected": None,
+            }
+            links.append(link)
+            events.append({"kind": "started", "t": start, "raised": start + ALERT, "link": link["number"]})
+            if got:
+                events.append({"kind": "identified", "t": round(named, 2), "raised": round(named, 2), "link": link["number"], "label": label})
+        for t, ch in heard:
             # a stray reading while the link is silent is noise, not the link
-            detections.append((t, ch, i if flight["start"] <= t <= flight["stop"] else -1))
-        got = Tracker(registered, need=8).identify(dets)
-        found_at = got[2] if got else flight["start"] + 3.0
-        found_at = max(found_at, flight["start"] + 0.5)     # not before the link itself is reported
-        label = "%s \u00b7 %s" % (":".join("%02x" % b for b in team["uid"]), team["name"]) if got else None
-        links.append({
-            "number": i, "kind": "ExpressLRS 2.4 GHz", "detail": flight["rate"],
-            "first": round(flight["start"], 2), "found": round(flight["start"] + 0.5, 2), "last": round(flight["stop"], 2),
-            "active": True, "packets": sum(flight["start"] <= t <= flight["stop"] for t, _ in dets), "low": int(BAND[0]), "high": int(BAND[1]),
-            "network": None, "identified": round(found_at, 2) if got else None, "idLabel": label,
-        })
-        events.append({"kind": "started", "t": round(flight["start"], 2), "raised": round(flight["start"] + 0.5, 2), "link": i})
-        if got:
-            events.append({"kind": "identified", "t": round(found_at, 2), "raised": round(found_at, 2), "link": i, "label": label})
-        if flight["stop"] < seconds - 1:
-            events.append({"kind": "stopped", "t": round(flight["stop"], 2), "raised": round(flight["stop"] + 3, 2), "link": i})
+            here = start <= t <= stop
+            detections.append((t, ch, link["number"] if here else -1))
+            link["packets"] += here
+        on_air.append((start, stop, link["number"], flight["level"]))
+        if stop < seconds - 1:
+            link["active"] = False
+            events.append({"kind": "stopped", "t": stop, "raised": stop + SILENT, "link": link["number"]})
+        else:
+            link["active"] = True
     detections.sort()
-    for q in np.arange(0.25, seconds + 0.01, 0.25):
-        active = [[i, round(flight["level"] + 0.0, 1), 0]
-                  for i, flight in enumerate(flights, 1) if flight["start"] <= q < flight["stop"]]
-        states.append([round(float(q), 2), 0.0, active])
-    levels = _tiles(folder, detections, sweeper, seconds)
-    about = {
-        "id": name, "title": "ExpressLRS at 2.4 GHz, identified by ID",
-        "about": "The receiver sweeps a 20 MHz window across the 80 MHz band, so it hears only part of it at a time. "
-                 "Two teams fly in turn. Each link's four-byte ExpressLRS ID is worked out from its hop pattern and "
-                 "matched to the registered team, within about two seconds. The first two bytes of the six-byte bind "
-                 "phrase are never transmitted, so four bytes are the whole on-air identity.",
-        "centre": CENTRE, "span": SPAN, "bins": BINS, "seconds": seconds, "open": 2.0,
-        "start": "2027-06-29T11:00:00Z", "simulated": True, "sweep": True,
-        "teams": [{"name": t["name"], "id": ":".join("%02x" % b for b in t["uid"])} for t in TEAMS],
-        **about,
-    }
-    data = dict(about, countsPerDb=COUNTS_PER_DB, levels=levels, links=links, events=events, states=states)
+    states = [[round(float(q), 2), 0.0, [[n, float(level), 0] for start, stop, n, level in on_air if start + ALERT <= q < stop + SILENT]]
+              for q in np.arange(0.25, seconds + 0.01, 0.25)]
+    data = dict({"id": name, "centre": CENTRE, "span": SPAN, "bins": BINS, "seconds": seconds, "simulated": True, "sweep": True},
+                **about, countsPerDb=COUNTS_PER_DB, levels=_tiles(folder, detections, sweeper, seconds), links=links,
+                events=events, states=states)
     with open(os.path.join(folder, "recording.json"), "w") as f:
         json.dump(data, f, separators=(",", ":"))
-    packets = [[round(t * 1e4), round(0.01 * 1e4), round((frequency_of(ch) - CENTRE) / 1e3), 500, 24, link]
-               for t, ch, link in detections]
+    packets = [[round(t * 1e4), 100, round((frequency_of(ch) - CENTRE) / 1e3), 500, 24, link] for t, ch, link in detections]
     with open(os.path.join(folder, "packets.json"), "w") as f:
         f.write("[\n" + ",\n".join(json.dumps(p, separators=(",", ":")) for p in packets) + "\n]\n")
-    return {k: about[k] for k in ("id", "title", "about", "centre", "span", "seconds", "open", "simulated")}
-
-
-def main(site):
-    import sys
-    entry = build(site)
-    index_path = os.path.join(site, "index.json")
-    index = json.load(open(index_path)) if os.path.exists(index_path) else []
-    index = [e for e in index if e.get("id") != "elrs24"] + [entry]
-    with open(index_path, "w") as f:
-        json.dump(index, f, indent=1)
-    print("wrote", entry["id"])
-
-
-if __name__ == "__main__":
-    import sys
-    main(sys.argv[1])
+    real = len({flight["uid"] for flight in flights})
+    return {"real": real, "found": min(real, len(links)), "extra": max(0, len(links) - real), "delays": [],
+            "ids": 0, "idsRight": 0, "idsWrong": 0,
+            "returned": sum(e["kind"] == "resumed" for e in events), "suspected": 0}

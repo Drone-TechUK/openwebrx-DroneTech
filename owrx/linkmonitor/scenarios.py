@@ -1,6 +1,8 @@
 """Simulated sessions for trying the link monitor without a radio.
 
-    python3 -m owrx.linkmonitor.scenarios OUTPUT_FOLDER [scenario ...]
+    python3 -m owrx.linkmonitor.scenarios OUTPUT_FOLDER [session ...]
+
+Each session covers all three bands, as if every band had its own receiver.
 """
 
 import json
@@ -9,131 +11,146 @@ import sys
 import time
 from multiprocessing import Pool
 
+from owrx.linkmonitor import sweep_session
 from owrx.linkmonitor.history import History
 from owrx.linkmonitor.monitor import Monitor
 from owrx.linkmonitor.recording import share_numbers, write
-from owrx.linkmonitor.simulator import ElrsLink, KeyFob, NoiseBurst, Scene, SikLink
+from owrx.linkmonitor.simulator import ElrsLink, Hopper, KeyFob, NoiseBurst, Scene, SikLink
 
 LOW = (433050000, 434790000)
 HIGH = (865000000, 868000000)
-RATE = 2400000
+RATE, SECONDS = 2400000, 90
+START = "2027-06-29T10:00:00Z"
+
+AQUILA, KESTREL = (0xA3, 0x1F, 0x4C, 0x88), (0x5C, 0xB2, 0x19, 0x40)
+FALCON, HARRIER = (0x22, 0x9D, 0xE1, 0x05), (0xF0, 0x3A, 0x77, 0xCA)
+STRANGER = (0x99, 0x44, 0xC1, 0x7B)
+# what the teams registered: a network number for telemetry, four bytes for ExpressLRS
+TEAMS = [("Team 3 Aquila", AQUILA), ("Team 7 Kestrel", KESTREL), ("Team 1 Falcon", FALCON), ("Team 9 Harrier", HARRIER),
+         ("Team 3 Aquila", 103), ("Team 7 Kestrel", 61), ("Team 1 Falcon", 142), ("Team 9 Harrier", 310)]
 
 
-def sik(net_id, start=0.0, stop=1e9, air=20, ground=32, band=LOW, ppm=0.0, rate=900):
+def sik(net_id, start=0.0, stop=1e9, air=20, ground=32, band=LOW, ppm=0.0, rate=900, crystals=None):
     # every radio's crystal is a little off: up to 8 parts in a million here
-    crystals = (net_id * 37 % 17 - 8, net_id * 53 % 17 - 8)
+    crystals = crystals or (net_id * 37 % 17 - 8, net_id * 53 % 17 - 8)
     return SikLink(net_id, band, start, stop, air_db=air, ground_db=ground, air_rate=rate,
                    duty=10 if band is LOW else 100, ppm=ppm, crystals=crystals)
 
 
-TEAMS_868 = [
-    ("Team 3 Aquila", (0x12, 0x34, 0x56, 0x78)),
-    ("Team 7 Kestrel", (0x5C, 0xB2, 0x19, 0x40)),
-    ("Team 1 Falcon", (0x22, 0x9D, 0xE1, 0x05)),
-    ("Team 9 Harrier", (0xF0, 0x3A, 0x77, 0xCA)),
-]
+def high(*args, **options):
+    return sik(*args, band=HIGH, **options)
+
+
+def flight(uid, start, stop, rate="LoRa 250 Hz", ppm=6, level=25):
+    return {"uid": uid, "start": float(start), "stop": float(stop), "rate": rate, "ppm": ppm, "level": level}
+
+
+# "433" and "868" list what is on the air, and "24" the flights at 2.4 GHz. A band left out is empty.
 SCENARIOS = [
     {
-        "id": "third", "title": "A third link starts", "centre": 433920000, "open": 39,
-        "about": "Two teams have telemetry running. A third radio is switched on at 45 seconds.",
-        "sources": lambda: [sik(25, air=21, ground=34, ppm=4), sik(77, air=14, ground=27, ppm=-6),
-                            sik(42, 45, air=17, ground=25, ppm=9)],
+        "id": "bands", "title": "Three bands at once", "open": 20,
+        "about": "At 433 MHz Team 7\u2019s telemetry stops at 36 seconds. It comes back at 62, and its registered ID turns the "
+                 "same row green again. At 866 MHz an ExpressLRS control link, which the event rules do not allow there, runs "
+                 "from 45 to 66 seconds, and its ID names Team 9. At 2.4 GHz two teams fly in turn.",
+        "433": lambda: [sik(103, air=18, ground=31, ppm=-3), sik(61, 0, 36, air=20, ground=29, ppm=7),
+                        sik(61, 62, air=20, ground=29, ppm=7)],
+        "868": lambda: [high(12, air=17, ground=31, ppm=5), high(77, 27, air=14, ground=28, ppm=-4),
+                        ElrsLink(HARRIER, 100, 45, 66, ground_db=31, air_db=17)],
+        "24": [flight(AQUILA, 8, 48), flight(KESTREL, 54, 90, "FLRC 500 Hz", -8, 23)],
     },
     {
-        "id": "shared", "title": "Two teams share a network ID", "centre": 433920000, "open": 39,
-        "about": "Two teams are on the air. At 45 seconds a third switches on with network ID 25, the factory setting, which the first team is already using.",
-        "sources": lambda: [sik(25, air=21, ground=33, ppm=4), sik(142, air=15, ground=28, ppm=-6),
-                            sik(25, 45, air=18, ground=27, ppm=-9)],
+        "id": "returns", "title": "Is it the same link?", "open": 16,
+        "about": "Four links go quiet and something comes back. Team 7 at 433 MHz and Team 3 at 2.4 GHz registered their IDs, "
+                 "so their rows go green again. An unregistered link on each of the lower bands returns as a new row marked "
+                 "likely. At 60 seconds another team\u2019s radio starts on network ID 25, the factory setting that an earlier "
+                 "radio also used. It is marked only as possible, and it is in fact a different radio.",
+        "433": lambda: [sik(61, 0, 20, air=20, ground=30, ppm=7), sik(61, 34, air=20, ground=30, ppm=7),
+                        sik(205, 0, 26, air=17, ground=28, ppm=-5), sik(205, 45, air=17, ground=28, ppm=-5),
+                        sik(25, 0, 38, air=21, ground=33, ppm=4), sik(25, 60, air=16, ground=27, ppm=-9, crystals=(-7, 6))],
+        "868": lambda: [high(12, air=16, ground=30, ppm=5),
+                        ElrsLink(STRANGER, 100, 5, 24, ground_db=30, air_db=17, ppm=4),
+                        ElrsLink(STRANGER, 100, 52, ground_db=30, air_db=17, ppm=4)],
+        "24": [flight(AQUILA, 4, 30), flight(AQUILA, 48, 90)],
     },
     {
-        "id": "drop", "title": "A link drops out and returns", "centre": 433920000, "open": 33,
-        "about": "One of two telemetry radios stops at 40 seconds and comes back at 58 seconds.",
-        "sources": lambda: [sik(103, air=18, ground=31, ppm=-3), sik(61, 0, 40, air=20, ground=29, ppm=7),
-                            sik(61, 58, air=20, ground=29, ppm=7)],
+        "id": "shared", "title": "Two radios on one ID", "open": 32,
+        "about": "At 433 MHz a radio switches on at 40 seconds with network ID 25, the factory setting, which another team is "
+                 "already using. At 866 MHz a second transmitter starts at 50 seconds with Team 9\u2019s ExpressLRS ID while the "
+                 "first is still on. Both raise a warning, because radios that share an ID can pick each other up.",
+        "433": lambda: [sik(25, air=21, ground=33, ppm=4), sik(142, air=15, ground=28, ppm=-6),
+                        sik(25, 40, air=18, ground=27, ppm=-9, crystals=(-7, 6))],
+        "868": lambda: [ElrsLink(HARRIER, 100, 6, ground_db=31, air_db=18, ppm=-3),
+                        ElrsLink(HARRIER, 50, 50, ground_db=27, air_db=16, ppm=5)],
     },
     {
-        "id": "eight", "title": "Eight radios of the same type", "centre": 433920000, "open": 60,
-        "about": "Identical telemetry radios are switched on one at a time, about 8 seconds apart, until eight are running.",
-        "sources": lambda: [sik(n, s, air=a, ground=g, ppm=p) for n, s, a, g, p in (
-            (25, 0, 22, 33, 5), (310, 0, 16, 28, -8), (142, 9, 19, 30, 2), (77, 18, 13, 24, -4),
-            (418, 26, 21, 31, 11), (5, 35, 15, 27, -11), (233, 44, 24, 34, 7), (61, 53, 17, 26, -2))],
+        "id": "unknown", "title": "Signals it cannot name", "open": 22,
+        "about": "Two made-up hopping signals of unfamiliar width start at 30 and 40 seconds, on 433 and 866 MHz. They are "
+                 "listed as unknown. The second stops at 58 and returns at 70, marked only as possible, because its width and "
+                 "packet length are all there is to go on. At 2.4 GHz an ExpressLRS link that nobody registered flies, and is "
+                 "listed without a name.",
+        "433": lambda: [sik(103, air=18, ground=31, ppm=-3), Hopper([433.2e6 + i * 1e5 for i in range(14)], 5e4, 0.02, 0.05, 30, level_db=26)],
+        "868": lambda: [high(77, air=15, ground=29, ppm=-4)] + [
+            Hopper([865.7e6 + i * 2.5e5 for i in range(7)], 3e5, 0.0055, 0.018, a, b, level_db=25) for a, b in ((40, 58), (70, 1e9))],
+        "24": [flight(STRANGER, 34, 80)],
     },
     {
-        "id": "rc", "title": "A control link on the telemetry band", "centre": 866500000, "open": 36,
-        "about": "Two teams have telemetry at 865 to 868 MHz. An ExpressLRS control link, which the event rules do not allow here, runs from 42 to 70 seconds.",
-        "sources": lambda: [sik(25, air=20, ground=33, band=HIGH), sik(12, air=14, ground=29, band=HIGH, ppm=5),
-                            ElrsLink((0x12, 0x34, 0x56, 0x78), 100, 42, 70, ground_db=31, air_db=17)],
+        "id": "noise", "title": "Interference on one band", "open": 30,
+        "about": "Something raises the noise by 18 dB at 433 MHz from 40 to 60 seconds, while two telemetry links are running. "
+                 "The other two bands carry on as before. Collapse them to give 433 MHz the room.",
+        "433": lambda: [sik(103, air=16, ground=35, ppm=-3), sik(142, air=13, ground=26, ppm=6), NoiseBurst(40, 60, 18)],
+        "868": lambda: [high(12, air=17, ground=31, ppm=5)],
+        "24": [flight(FALCON, 10, 90, "LoRa 150 Hz")],
     },
     {
-        "id": "noise", "title": "The band turns noisy", "centre": 433920000, "open": 33,
-        "about": "Two telemetry links are running when something raises the noise by 18 dB, from 40 to 60 seconds.",
-        "sources": lambda: [sik(103, air=16, ground=35, ppm=-3), sik(42, air=13, ground=26, ppm=6), NoiseBurst(40, 60, 18)],
+        "id": "busy", "title": "A busy field", "open": 10,
+        "about": "Eight links on three bands. Four telemetry radios switch on one at a time at 433 MHz and three at 866 MHz, "
+                 "and Team 1 flies at 2.4 GHz. Turn Notifications off if the pop-ups get in the way.",
+        "433": lambda: [sik(n, s, air=a, ground=g, ppm=p) for n, s, a, g, p in (
+            (25, 0, 22, 33, 5), (310, 14, 16, 28, -8), (142, 32, 19, 30, 2), (418, 55, 21, 31, 11))],
+        "868": lambda: [high(n, s, air=a, ground=g, ppm=p) for n, s, a, g, p in (
+            (77, 6, 18, 31, -4), (12, 24, 15, 28, 6), (233, 46, 20, 33, 9))],
+        "24": [flight(FALCON, 38, 90)],
     },
     {
-        "id": "elrs868", "title": "ExpressLRS on 868 MHz, identified live", "centre": 866425000, "open": 2,
-        "rate": 6500000, "seconds": 45, "teams": TEAMS_868,
-        "about": "The HackRF watches the whole 865 to 870 MHz band, so it sees every ExpressLRS channel. The live "
-                 "monitor works out each link\u2019s four-byte ID from its hop order and matches it to the registered "
-                 "team, within a second or two. Two teams fly in turn. An unregistered link also appears, and is not "
-                 "matched to any team.",
-        "sources": lambda: [ElrsLink(TEAMS_868[0][1], 100, 3, 21, ground_db=30, air_db=20, ppm=5),
-                            ElrsLink(TEAMS_868[1][1], 50, 24, 45, ground_db=28, air_db=18, ppm=-7),
-                            ElrsLink((0x99, 0x44, 0xC1, 0x7B), 100, 30, 45, ground_db=27, air_db=17, ppm=3)],
-    },
-    {
-        "id": "quiet", "title": "A quiet field", "centre": 433920000, "open": 20,
-        "about": "No links at all. Someone presses a car key at 27 and 63 seconds.",
-        "sources": lambda: [KeyFob(433970000, [27, 63])],
+        "id": "quiet", "title": "An empty field", "open": 20,
+        "about": "No links at all, on any band. Someone presses a car key at 27 and 63 seconds, which is noted in the Timeline "
+                 "but is not a link and raises no alert.",
+        "433": lambda: [KeyFob(433970000, [27, 63])],
     },
 ]
-SECONDS = 90
+CENTRES = {"433": 433920000, "868": 866500000}
+BANDS = ("433", "868", "24")
 
-# One session on three bands at once, each with its own receiver
-FIELD = {
-    "id": "field", "title": "Three bands at once", "open": 20, "seconds": SECONDS,
-    "about": "Each band has its own receiver. At 433 MHz one of two telemetry links stops at 36 seconds and comes back at "
-             "62. At 866 MHz an ExpressLRS control link, which the event rules do not allow there, runs from 45 to 66 "
-             "seconds. At 2.4 GHz two registered teams fly in turn.",
-}
-FIELD_PARTS = [
-    {
-        "id": "field-433", "title": FIELD["title"], "about": FIELD["about"], "centre": 433920000, "open": FIELD["open"],
-        "sources": lambda: [sik(103, air=18, ground=31, ppm=-3), sik(61, 0, 36, air=20, ground=29, ppm=7),
-                            sik(61, 62, air=20, ground=29, ppm=7)],
-    },
-    {
-        "id": "field-868", "title": FIELD["title"], "about": FIELD["about"], "centre": 866500000, "open": FIELD["open"],
-        "sources": lambda: [sik(12, air=17, ground=31, band=HIGH, ppm=5), sik(77, 27, air=14, ground=28, band=HIGH, ppm=-4),
-                            ElrsLink((0x99, 0x44, 0xC1, 0x7B), 100, 45, 66, ground_db=31, air_db=17)],
-    },
-]
-FIELD_FLIGHTS = [
-    {"team": 0, "rate": "LoRa 250 Hz", "start": 8.0, "stop": 48.0, "ppm": 6, "level": 25},
-    {"team": 1, "rate": "FLRC 500 Hz", "start": 54.0, "stop": 90.0, "ppm": -8, "level": 23},
-]
+
+def part(session, band):
+    """The recording that holds one band of a session. Empty bands share one."""
+    return "%s-%s" % (session["id"] if session.get(band) else "empty", band)
+
+
+def about(session, name):
+    return {"id": name, "title": session["title"], "about": session["about"], "open": session["open"], "start": START}
 
 
 def run(job):
-    folder, index = job
-    s = (SCENARIOS + FIELD_PARTS)[index]
-    rate, seconds, teams = s.get("rate", RATE), s.get("seconds", SECONDS), s.get("teams", ())
+    folder, index, band = job
+    session = SCENARIOS[index] if index is not None else {"id": "empty", "title": "Empty band", "about": "", "open": 0}
+    name = "%s-%s" % (session["id"], band)
+    if band == "24":
+        return name, sweep_session.build(folder, name, session.get("24", []), SECONDS, TEAMS, **about(session, name))
     began = time.time()
-    scene = Scene(s["centre"], s["sources"](), seconds, rate, seed=100 + index)
-    path = os.path.join(folder, s["id"])
-    history = History(path, 512 / rate, tile=16384)
-    monitor = Monitor(s["centre"], rate, history, teams=teams)
+    scene = Scene(CENTRES[band], session[band]() if index is not None else [], SECONDS, RATE,
+                  seed=100 + 10 * (index if index is not None else 9) + BANDS.index(band))
+    history = History(os.path.join(folder, name), 512 / RATE, tile=16384)
+    monitor = Monitor(CENTRES[band], RATE, history, teams=TEAMS)
     for raw in scene.blocks():
         monitor.feed(raw)
-    about = {k: s[k] for k in ("id", "title", "about", "centre", "open")}
-    about.update({"span": rate, "bins": 256, "seconds": seconds, "start": "2027-06-29T10:00:00Z", "simulated": True})
-    if teams:
-        about["teams"] = [{"name": name, "id": ":".join("%02x" % b for b in uid)} for name, uid in teams]
-    data = write(path, monitor, about, history.close())
+    data = dict(about(session, name), centre=CENTRES[band], span=RATE, bins=256, seconds=SECONDS, simulated=True)
+    write(os.path.join(folder, name), monitor, data, history.close())
     result = score(scene, monitor)
-    print("%-6s %5.0f s  links %d of %d, extra %d, alert delays %s, IDs right %d of %d, wrong %d" % (
-        s["id"], time.time() - began, result["found"], result["real"], result["extra"], result["delays"],
-        result["idsRight"], result["ids"], result["idsWrong"]), flush=True)
-    return dict(about, **result)
+    print("%-12s %3.0f s  links %d of %d, extra %d, back by ID %d, possible %d, alert delays %s, IDs right %d of %d, wrong %d" % (
+        name, time.time() - began, result["found"], result["real"], result["extra"], result["returned"], result["suspected"],
+        result["delays"], result["idsRight"], result["ids"], result["idsWrong"]), flush=True)
+    return name, result
 
 
 def score(scene, monitor):
@@ -142,10 +159,11 @@ def score(scene, monitor):
     for i, link in enumerate(scene.links):
         if isinstance(link, KeyFob):
             continue
-        # the same radio switched on again counts once; two at the same time are two
-        again = next((k for k, parts in real.items() if k[:2] == (link.kind, getattr(link, "net_id", getattr(link, "uid4", i)))
-                      and all(scene.links[j].stop <= link.start for j in parts)), None)
-        real.setdefault(again or (link.kind, getattr(link, "net_id", i), i), []).append(i)
+        # the same radio switched on again counts once: it has the same ID, or shape, and the same crystals
+        radio = (link.kind, getattr(link, "net_id", getattr(link, "uid4", (link.width, getattr(link, "length", 0)))),
+                 getattr(link, "crystals", None), getattr(link, "ppm", None))
+        again = next((k for k, parts in real.items() if k[0] == radio and all(scene.links[j].stop <= link.start for j in parts)), None)
+        real.setdefault(again or (radio, i), []).append(i)
     truth = [p for p in scene.packets if abs(p[2] - scene.centre) < scene.rate * 0.47]
     owner = {}
     at = 0
@@ -164,7 +182,8 @@ def score(scene, monitor):
         mine = sorted(n for n, i in best.items() if i in parts)
         if mine:
             found += 1
-            used.add(mine[0])
+            # a return without proof has a row of its own, marked as possibly the first
+            used.update(mine[:1] + [x.number for x in monitor.tracker.links if x.number in mine and x.like])
         for i in parts:
             begun = next((q[0] for q in truth if q[4] == i), None)
             heard = [e["raised"] for e in monitor.events
@@ -174,40 +193,30 @@ def score(scene, monitor):
     named = [(x.network, getattr(scene.links[best[x.number]], "net_id", None)) for x in monitor.tracker.links
              if x.number in used and getattr(scene.links[best[x.number]], "net_id", None) is not None]
     extra = [x.number for x in monitor.tracker.links if x.number not in used]
+    kinds = [e["kind"] for e in monitor.events]
     return {"real": len(real), "found": found, "extra": len(extra), "delays": delays,
-            "ids": len(named), "idsRight": sum(a == b for a, b in named), "idsWrong": sum(a not in (None, b) for a, b in named)}
-
-
-def field(folder, results):
-    """Join the parts of the three-band session into one entry."""
-    from owrx.linkmonitor import sweep_session
-    sweep_session.build(folder, "field-24", FIELD_FLIGHTS, SECONDS, title=FIELD["title"], about=FIELD["about"],
-                        open=FIELD["open"], start="2027-06-29T10:00:00Z")
-    parts = [s["id"] for s in FIELD_PARTS] + ["field-24"]
-    share_numbers(folder, parts)
-    with open(os.path.join(folder, "field-24", "recording.json")) as f:
-        swept = json.load(f)["links"]
-    # the sweep model finds and names its own links, so they are counted as they are
-    total = {k: sum(r[k] for r in results) for k in ("extra", "ids", "idsRight", "idsWrong")}
-    return dict(FIELD, parts=parts, simulated=True, delays=[d for r in results for d in r["delays"]],
-                real=sum(r["real"] for r in results) + len(FIELD_FLIGHTS),
-                found=sum(r["found"] for r in results) + len(swept), **total)
+            "ids": len(named), "idsRight": sum(a == b for a, b in named), "idsWrong": sum(a not in (None, b) for a, b in named),
+            "returned": kinds.count("resumed"), "suspected": kinds.count("suspected")}
 
 
 def main(folder, wanted):
-    from owrx.linkmonitor import sweep_session
-    sessions = SCENARIOS + FIELD_PARTS
-    jobs = [(folder, i) for i, s in enumerate(sessions) if not wanted or s["id"] in wanted or
-            (s in FIELD_PARTS and "field" in wanted)]
+    chosen = [i for i, s in enumerate(SCENARIOS) if not wanted or s["id"] in wanted]
+    jobs = [(folder, i, band) for i in chosen for band in BANDS if SCENARIOS[i].get(band)]
+    jobs += [(folder, None, band) for band in BANDS if any(not SCENARIOS[i].get(band) for i in chosen)]
     with Pool(min(4, os.cpu_count() or 1)) as pool:
-        results = pool.map(run, jobs, chunksize=1)
-    parts = [r for r in results if r["id"].startswith("field-")]
-    results = [r for r in results if r not in parts]
-    if parts:
-        results.insert(0, field(folder, parts))
-    results.append(sweep_session.build(folder))     # the 2.4 GHz ExpressLRS identification session
+        results = dict(pool.map(run, jobs, chunksize=1))
+    index = []
+    teams = [{"name": name, "network": next(uid for n, uid in TEAMS if n == name and isinstance(uid, int)),
+              "elrs": ":".join("%02x" % b for b in uid)} for name, uid in TEAMS if not isinstance(uid, int)]
+    for session in (SCENARIOS[i] for i in chosen):
+        parts = [part(session, band) for band in BANDS]
+        share_numbers(folder, [p for p in parts if not p.startswith("empty-")])
+        scores = [results[p] for p in parts]
+        total = {k: sum((s[k] for s in scores), [] if k == "delays" else 0) for k in scores[0]}
+        index.append({"id": session["id"], "title": session["title"], "about": session["about"], "open": session["open"],
+                      "seconds": SECONDS, "simulated": True, "parts": parts, "teams": teams, **total})
     with open(os.path.join(folder, "index.json"), "w") as f:
-        json.dump(results, f, indent=1)
+        json.dump(index, f, indent=1)
 
 
 if __name__ == "__main__":

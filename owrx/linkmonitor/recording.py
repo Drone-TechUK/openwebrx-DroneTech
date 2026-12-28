@@ -14,6 +14,7 @@ def describe(link):
         "first": round(float(link.first), 4), "found": round(float(link.found_at), 3), "last": round(float(link.last), 4),
         "active": link.active, "packets": link.count, "low": int(round(low)), "high": int(round(high)),
         "network": getattr(link, "network", None), "identified": getattr(link, "identified", None),
+        "team": link.team, "like": link.like, "sure": link.sure, "suspected": link.suspected,
         "idLabel": link.label() if hasattr(link, "label") and getattr(link, "label", None) and link.label() else None,
     }
 
@@ -64,12 +65,15 @@ def share_numbers(folder, parts):
     for part, data, packets in sessions:
         for x in data["links"]:
             x["number"] = number[part, x["number"]]
+            if x.get("like"):
+                x["like"] = [number[part, n] for n in x["like"]]
         for e in data["events"]:
             for k in ("link", "into", "was"):
                 if k in e:
                     e[k] = number.get((part, e[k]))
-            if "links" in e:
-                e["links"] = [number[part, n] for n in e["links"]]
+            for k in ("links", "like"):
+                if k in e:
+                    e[k] = [number[part, n] for n in e[k]]
         data["states"] = [[t, rise, [[number[part, n], s, r] for n, s, r in active]] for t, rise, active in data["states"]]
         packets = [p[:5] + [number.get((part, p[5]), -1) if p[5] > 0 else p[5]] for p in packets]
         with open(os.path.join(folder, part, "recording.json"), "w") as f:
