@@ -65,7 +65,7 @@ raw 8-bit I/Q  →  Spectrum (FFT + noise floor)  →  PacketFinder (bursts → 
 | `monitor.py` | `Monitor` ties Spectrum + PacketFinder + LinkTracker together. |
 | `history.py` | Waterfall as greyscale PNG tiles at three zoom levels. |
 | `scenarios.py`, `recording.py`, `publish.py` | Build the simulated viewer sessions and write recordings the page can open. |
-| `test/linkmonitor/` | 67 tests, all passing. `accuracy.py` (raw samples), `field24.py` (many random 2.4 GHz fields, quickly) and `shared_ids.py` are measurement harnesses. |
+| `test/linkmonitor/` | 68 tests, all passing. `accuracy.py` (raw samples), `field24.py` (many random 2.4 GHz fields, quickly) and `shared_ids.py` are measurement harnesses. |
 
 ### Frontend (`htdocs/monitor/`)
 
@@ -122,7 +122,7 @@ still uncommitted — it has since landed):
   staying anonymous.
 - **2.4 GHz ExpressLRS** is detected, counted and named live by `Elrs24Link`, with
   several links on the air at once. See "The 2.4 GHz detector" below.
-- The whole frontend and 67 passing tests.
+- The whole frontend and 68 passing tests.
 
 **"Live" means the code path, not a receiver.** Nothing connects the monitor to a
 radio yet: it has only been fed simulated samples.
@@ -148,15 +148,18 @@ It stays on one 20 MHz slice, as agreed, and the earlier sweeping model
   Wi-Fi channels 6 and 11. With Wi-Fi busy 30% of the time on 1, 6 and 11, five links were
   counted correctly in every trial there, but in only 66% at 2,430–2,450 MHz.
 - **Measured** on 900 random fields (`field24.py`, 60 per case, every mode mixed, Wi-Fi at 0,
-  10 and 30%). Up to 8 links: counted correctly in all but 1 field of 720. 12 links: 93–100%.
-  97–100% of registered links named. No wrong names and no false clashes. A new link was
-  reported within 2 s in every field of up to 5 links, and in 85–100% with 8 or 12.
+  10 and 30%). Up to 5 links: counted correctly in 96–100% of fields, and always reported
+  within 2 s. 8 links: 96–100%. 12 links: 95–100%, and 85% reported within 2 s when Wi-Fi is
+  busy. 98–100% of registered links named. No wrong names, no false clashes.
+- `field24.py` skips the raw samples, so it is only as good as its model of the packet
+  finder. Its error rates were measured on raw samples. Full 90 s raw recordings showed
+  faults that an earlier, kinder version of it had missed, so build those too.
 - **Evidence for an ID** is the number of *different places* in the hop order that agree. The
   order repeats, so counting hops instead once gave a link a wrong name.
-- **Limits:** two *unregistered* links in step show as one until they drift apart. Three links
-  in step at once can leave an extra unnamed row (1 field in 900). The 50 Hz mode can take
-  over 2 s to be reported when Wi-Fi is heavy. Wi-Fi is ignored, not listed. Other hopping
-  links show as `2.4-UNK`.
+- **Limits:** *unregistered* links in step show as one until they drift apart. Several links
+  in step at once can leave an extra unnamed row (about 1 field in 150). The 50 Hz mode can
+  take up to 4 s to be reported when Wi-Fi is heavy. Wi-Fi is ignored, not listed. Other
+  hopping links show as `2.4-UNK`.
 - **Speed is the open risk.** The detector takes 0.7 to 1.0 s of one core for each second of
   signal on the cloud machine, which leaves nothing spare, and a Pi 5 core is likely
   slower. It must be made faster, or use several cores, before it runs live. Nothing has been

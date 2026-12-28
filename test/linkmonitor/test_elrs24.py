@@ -2,9 +2,11 @@
 
 from unittest import TestCase
 
+import numpy as np
+
 from owrx.linkmonitor.links import ELRS_24_MODES, Elrs24Link as Heard
 from owrx.linkmonitor.monitor import RATE_24, SLICE_24, Monitor
-from owrx.linkmonitor.packets import PacketFinder, Spectrum
+from owrx.linkmonitor.packets import Packet, PacketFinder, Spectrum
 from owrx.linkmonitor.simulator import ELRS_24, Elrs24Link, Hopper, Scene, WiFi
 from test.linkmonitor.field24 import hear
 
@@ -84,6 +86,14 @@ class SeparationTest(TestCase):
             monitor = hear([InStep(AQUILA, start=0.1, ppm=3), InStep(KESTREL, start=0.1 + apart, ppm=3)], 8, teams=TEAMS)
             self.assertEqual(sorted(x.team for x in monitor.tracker.links), ["Aquila", "Kestrel"], apart)
             self.assertNotIn("shared-id", kinds(monitor))
+
+    def test_a_stray_before_a_link_starts_is_not_its_first_packet(self):
+        sent = [p for p in Elrs24Link(AQUILA, "LoRa 100 Hz").packets(3, np.random.default_rng(1)) if abs(p[2] - SLICE_24) < 9e6]
+        heard = [Packet(t, t + length, f, 1e6, 30, True) for t, length, f, _, _ in sent if t > 2]
+        stray = Packet(heard[0].start - 1.9, heard[0].start - 1.899, heard[0].frequency, 1e6, 20, False, True)
+        link, mine = Heard.form([stray] + heard, 1, 3.0)
+        self.assertEqual((link.detail, link.first), ("LoRa 100 Hz", heard[0].start))
+        self.assertNotIn(stray, mine)
 
     def test_a_chance_match_that_repeats_is_not_evidence(self):
         # a link heard at only a few places in its hop order, round after round

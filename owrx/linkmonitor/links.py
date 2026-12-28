@@ -500,10 +500,13 @@ class Elrs24Link(ElrsLink):
     WIDTH = TAKES = (0.55e6, 1.4e6)
     BAND = ELRS_24_BAND
     TOLERANCE, DRIFT = 25e-6, 25e-6     # seconds a packet may stray, and more for each second without one
+    ASTRAY = 150e-6     # seconds within which a packet on the expected channel is still the link's own
+    FOLLOW = 0.3        # how far to move the beat towards each packet, as a share
     CRYSTAL = 30e-6     # how fast or slow a transmitter's clock may run, as a share
     SLACK = 120e-6      # seconds a packet's length may differ
     NEEDED = 8          # packets that must agree before a link is believed
     SPARSE = 0.006      # seconds between packets, above which strays are rarely in step
+    AWAY = 12           # hops that a link rarely stays out of the slice
     KEPT = 1600         # packets remembered for working out the hop order
     ROUNDS = 3          # times the hop order must repeat before it is taken as learned
 
@@ -512,7 +515,7 @@ class Elrs24Link(ElrsLink):
         _, self.interval, self.length, self.hop_interval = mode
         self.nominal = self.interval
         self.origin, self.n = origin, 0         # when the latest packet started, and its number
-        self.recent = deque(maxlen=self.KEPT)   # (number, channel, start) of each packet
+        self.recent = deque(maxlen=self.KEPT)   # (number, channel, time of the beat) of each packet
         self.stays = [0] * self.hop_interval    # how often a packet stayed on the channel of the one before
         self.known_turn = None
         self.learning = None    # the packet number from which the hop order was learned
@@ -582,21 +585,32 @@ class Elrs24Link(ElrsLink):
             return False
         return True
 
+    def owns(self, packet):
+        """True if this link was due to send about then and there: a packet that ran into another, or was timed badly."""
+        n, late = self.place(packet)
+        turn = self.turn()
+        if turn is None or not packet.begins or abs(late) > self.ASTRAY:
+            return False
+        spot, channel = self.spot(n, turn), self.on_grid(packet.frequency)
+        return channel is not None and self.order.get(spot) == channel and self.trust[spot] >= 2
+
     def take(self, packet):
         Link.take(self, packet)
-        n, _ = self.place(packet)
+        n, late = self.place(packet)
         channel, turn = self.on_grid(packet.frequency), self.turn()
         if self.recent:
             if n == self.recent[-1][0] + 1 and channel == self.recent[-1][1]:
                 self.stays[n % self.hop_interval] += 1
                 if sum(self.stays) > 40 * self.hop_interval:
                     self.stays = [x / 2 for x in self.stays]    # let old mistakes fade
+        # follow the beat gently: now and then a packet's start is measured badly
+        self.origin, self.n = packet.start - (1 - self.FOLLOW) * late, n
+        if self.recent:
             t, m = self.recent[0][2], self.recent[0][0]
-            if n - m > 200:
+            if (n - m) * self.nominal > 2:
                 # its crystal is a little fast or slow: measure the beat it really keeps
-                self.interval = min(max((packet.start - t) / (n - m), self.nominal * (1 - self.CRYSTAL)), self.nominal * (1 + self.CRYSTAL))
-        self.recent.append((n, channel, packet.start))
-        self.origin, self.n = packet.start, n
+                self.interval = min(max((self.origin - t) / (n - m), self.nominal * (1 - self.CRYSTAL)), self.nominal * (1 + self.CRYSTAL))
+        self.recent.append((n, channel, self.origin))
         if self.uid4 is None and self.turn() is not None:
             if self.turn() != turn:
                 self.order, self.trust, self.learning = {}, {}, self.recent[0][0]
@@ -713,6 +727,9 @@ class Elrs24Link(ElrsLink):
             inside = np.searchsorted(ring, ring[:len(group)] + 4 * cls.TOLERANCE, "right") - np.arange(len(group))
             at = int(inside.argmax())
             mine = sorted((group[order[i % len(group)]] for i in range(at, at + int(inside[at]))), key=lambda p: p.start)
+            # a stray in step before the link came on is not its first packet
+            while len(mine) > 1 and mine[1].start - mine[0].start > cls.AWAY * interval * per_hop:
+                mine.pop(0)
             if len(mine) < cls.NEEDED or mine[-1].start - mine[0].start < 0.1 or sum(p.clean for p in mine) < 3:
                 continue
             numbers = [round((p.start - mine[0].start) / interval) for p in mine]
@@ -840,7 +857,11 @@ class LinkTracker:
                     link.take(p)
                     break
             else:
-                self.pool.append(p)
+                owner = next((x for x in self.links if x.active and isinstance(x, Elrs24Link) and x.owns(p)), None)
+                if owner is None:
+                    self.pool.append(p)
+                else:
+                    p.link = owner.number       # two links' packets run together: not a new link
         self._form(now)
         self._stop(now)
         if self.network_ids and now >= self.checked + 0.5:
