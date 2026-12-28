@@ -134,7 +134,7 @@ It stays on one 20 MHz slice, as agreed, and the earlier sweeping model
 
 1. `PacketFinder` needed no change. At 20 MS/s it times packets to about 3 µs.
 2. Packets are sorted by length (which gives the mode) and then by **beat**: their start
-   time within the mode's packet interval. Two transmitters rarely agree to 25 µs.
+   time within the mode's packet interval. Two transmitters rarely agree to 12 µs.
 3. Packets are numbered straight through the time a link spends outside the slice, so
    each belongs to a known hop. The hop boundary is where packets stop staying on one
    channel (`turn`), and the hop order is learned as it repeats.
@@ -147,17 +147,19 @@ It stays on one 20 MHz slice, as agreed, and the earlier sweeping model
 - **The slice is 2,438.9–2,458.9 MHz** (`SLICE_24`). It is centred on the gap between
   Wi-Fi channels 6 and 11. With Wi-Fi busy 30% of the time on 1, 6 and 11, five links were
   counted correctly in every trial there, but in only 66% at 2,430–2,450 MHz.
-- **Measured** on 900 random fields (`field24.py`, 60 per case, every mode mixed, Wi-Fi at 0,
-  10 and 30%). Up to 5 links: counted correctly in 96–100% of fields, and always reported
-  within 2 s. 8 links: 96–100%. 12 links: 95–100%, and 85% reported within 2 s when Wi-Fi is
-  busy. 98–100% of registered links named. No wrong names, no false clashes.
+- **Measured, registered links** (`field24.py`: 900 random fields, 60 per case, all but one
+  link registered, every mode mixed, Wi-Fi at 0, 10 and 30%): 2 to 12 links counted correctly
+  in 96–100% of fields, and 99–100% named. No wrong names, no false clashes. Up to 5 links are
+  reported within 2 s in 98–100% of fields, 8 and 12 in 86–100%.
+- **Measured, the hardest case** (all links unregistered and in one mode): 3 links 99%, 4
+  links 97%, 6 links about 90%, 8 links about 83%. Most errors are one too few.
 - `field24.py` skips the raw samples, so it is only as good as its model of the packet
   finder. Its error rates were measured on raw samples. Full 90 s raw recordings showed
   faults that an earlier, kinder version of it had missed, so build those too.
 - **Evidence for an ID** is the number of *different places* in the hop order that agree. The
   order repeats, so counting hops instead once gave a link a wrong name.
-- **Limits:** *unregistered* links in step show as one until they drift apart. Several links
-  in step at once can leave an extra unnamed row (about 1 field in 150). The 50 Hz mode can
+- **Limits:** *unregistered* links in step, within about 12 µs, show as one until they drift
+  apart. Several in step at once can leave an extra unnamed row. The 50 Hz mode can
   take up to 4 s to be reported when Wi-Fi is heavy. Wi-Fi is ignored, not listed. Other
   hopping links show as `2.4-UNK`.
 - **Speed is the open risk.** The detector takes 0.7 to 1.0 s of one core for each second of

@@ -499,10 +499,11 @@ class Elrs24Link(ElrsLink):
 
     WIDTH = TAKES = (0.55e6, 1.4e6)
     BAND = ELRS_24_BAND
-    TOLERANCE, DRIFT = 25e-6, 25e-6     # seconds a packet may stray, and more for each second without one
+    TOLERANCE, DRIFT = 12e-6, 25e-6     # seconds a packet may stray, and more for each second without one
     ASTRAY = 150e-6     # seconds within which a packet on the expected channel is still the link's own
     FOLLOW = 0.3        # how far to move the beat towards each packet, as a share
     CRYSTAL = 30e-6     # how fast or slow a transmitter's clock may run, as a share
+    WINDOW = 24e-6      # seconds within which the packets that start a link keep one beat
     SLACK = 120e-6      # seconds a packet's length may differ
     NEEDED = 8          # packets that must agree before a link is believed
     SPARSE = 0.006      # seconds between packets, above which strays are rarely in step
@@ -630,10 +631,14 @@ class Elrs24Link(ElrsLink):
         """True if packets on this link's beat are its own, at places in its hop order it had not learned.
 
         Another link in step with it would mostly be on the wrong channel for places that it has.
+        While this link has no clear hop order, it may be two in step. What is left over then says
+        nothing sure, and the count is meant to be a minimum, so it makes no new link.
         """
-        turn = self.turn()
-        if turn is None or self.uid4 is not None:
+        if self.uid4 is not None:
             return False
+        turn = self.turn()
+        if turn is None:
+            return True
         known = [(self.order[spot], self.on_grid(p.frequency)) for p in packets
                  for spot in [self.spot(self.place(p)[0], turn)] if spot in self.order]
         return sum(a != b for a, b in known) < 0.25 * len(packets)
@@ -724,7 +729,7 @@ class Elrs24Link(ElrsLink):
             phase = np.array([p.start % interval for p in group])
             order = np.argsort(phase)
             ring = np.concatenate((phase[order], phase[order] + interval))
-            inside = np.searchsorted(ring, ring[:len(group)] + 4 * cls.TOLERANCE, "right") - np.arange(len(group))
+            inside = np.searchsorted(ring, ring[:len(group)] + cls.WINDOW + cls.DRIFT * cls.NEEDED * interval, "right") - np.arange(len(group))
             at = int(inside.argmax())
             mine = sorted((group[order[i % len(group)]] for i in range(at, at + int(inside[at]))), key=lambda p: p.start)
             # a stray in step before the link came on is not its first packet
@@ -919,7 +924,8 @@ class LinkTracker:
             owner = next((x for x in self.links if x.active and isinstance(x, Elrs24Link) and isinstance(link, Elrs24Link)
                           and x.same_beat(link) and x.gave(mine)), None)
             if owner is not None:
-                owner.learning = owner.n        # there is more of its hop order to learn
+                if owner.turn() is not None:
+                    owner.learning = owner.n        # there is more of its hop order to learn
                 taken = {id(p) for p in mine}
                 for p in mine:
                     owner.count += 1
