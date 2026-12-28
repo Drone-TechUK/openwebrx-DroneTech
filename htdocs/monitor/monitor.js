@@ -291,11 +291,13 @@ function rows() {
 // ---- timeline ----
 const linkOf = e => rec.links.find(l => l.number === e.link);
 function words(e) {
-  const l = linkOf(e);
+  // a link that turned out to be an earlier one has no row of its own any more
+  const l = linkOf(e) || { kind: "Later matched to an earlier link" };
   switch (e.kind) {
     case "present": return [`Link ${e.link} already on the air`, l.kind];
     case "started": return [`New link ${e.link}`, `${l.kind}, reported ${(e.raised - e.t).toFixed(1)} s after its first packet`];
-    case "resumed": return [`Link ${e.link} came back`, l.kind];
+    case "resumed": return [`Link ${e.link} came back`, (l.idLabel ? `${l.kind}, matched by its ID ${l.idLabel}` : l.kind) +
+      (rec.events.some(x => x.kind === "started" && x.link === e.was && x.t === e.t) ? `. First listed as link ${e.was}` : "")];
     case "stopped": return [`Link ${e.link} stopped`, "Last packet heard at this time"];
     case "shared-id": return [`Links ${e.links.join(" and ")} share network ID ${e.network}`, "Their radios could pick each other up. Give one team a different ID"];
     case "identified": return [`Link ${e.link} identified`, e.label ? "ExpressLRS ID " + e.label : ""];

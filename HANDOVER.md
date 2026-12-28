@@ -1,6 +1,6 @@
 # RF link monitor — handover for a new session
 
-**Last updated:** 2026-12-27
+**Last updated:** 2026-12-28
 **Branch:** `dronetech` (fork of OpenWebRX+, `github.com/Drone-TechUK/openwebrx-dronetech`)
 **Written to brief a fresh session continuing this work.**
 
@@ -44,6 +44,10 @@ Everything below stays inside that scope.
 
 ### Architecture (all under `owrx/linkmonitor/`)
 
+The package was called `owrx/monitor/` until 2026-12-28. That name hid upstream's
+`owrx/monitor.py`, which the DRM and TETRA decoders import, so it was renamed.
+Do not add a package called `owrx.monitor` again.
+
 A clean pipeline; the detector runs identically on simulated and real input:
 
 ```
@@ -54,7 +58,7 @@ raw 8-bit I/Q  →  Spectrum (FFT + noise floor)  →  PacketFinder (bursts → 
 | File | Role |
 |---|---|
 | `packets.py` | `Spectrum` (power per bin, tracks the noise floor) and `PacketFinder` (joins bins/rows above noise into `Packet{start,end,frequency,width,level,clean,begins}`). **Fully protocol-agnostic** — this is the layer that already works for *any* burst. |
-| `links.py` | `LinkTracker` groups packets into links. Link classes: `HopLink` (SiK telemetry), `ElrsLink` (ExpressLRS 868), `FixedLink` (unknown fixed-frequency). Each has `form()`, `matches()`, `take()`, `same_radio()`, `identify()`. |
+| `links.py` | `LinkTracker` groups packets into links. Link classes: `HopLink` (SiK telemetry), `ElrsLink` (ExpressLRS 868), `FixedLink` (unknown fixed-frequency), `UnknownLink` (repeated packets of a width no known type uses: listed, not counted apart). Each has `form()`, `matches()`, `take()`, `same_radio()`, `identify()`. |
 | `sik.py` | SiK hop maths: hop table from a network ID, and `network_id()` — recovering the ID from the observed hop order (no packet read). Warns when two pairs share one ID. |
 | `elrs.py` | ExpressLRS FHSS maths: hop block/sequence from a 4-byte UID seed, `match_offset()` (phase-agnostic hop-pattern match against registered IDs), `recover_seed()` (offline search). |
 | `elrs24.py` | 2.4 GHz identification by **sweeping** a 20 MHz window across the 80 MHz band and stitching the hop pattern (`Elrs24Link`, `Sweeper`, `Tracker`). |
@@ -62,7 +66,7 @@ raw 8-bit I/Q  →  Spectrum (FFT + noise floor)  →  PacketFinder (bursts → 
 | `monitor.py` | `Monitor` ties Spectrum + PacketFinder + LinkTracker together. |
 | `history.py` | Waterfall as greyscale PNG tiles at three zoom levels. |
 | `scenarios.py`, `sweep_session.py`, `recording.py`, `publish.py` | Build the simulated viewer sessions and write recordings the page can open. |
-| `test/linkmonitor/` | 30 tests, all passing (2 added with the live ELRS identification). `accuracy.py` / `shared_ids.py` are measurement harnesses. |
+| `test/linkmonitor/` | 44 tests, all passing. `accuracy.py` / `shared_ids.py` are measurement harnesses. |
 
 ### Frontend (`htdocs/monitor/`)
 
@@ -101,7 +105,28 @@ still uncommitted — it has since landed):
   the live path handles the 868 band, which fits one receiver window. Bringing
   2.4 GHz identification into the live monitor (sweeping + stitching across
   windows, and separating simultaneous links) is still open.
-- The whole frontend and 30 passing tests.
+- The whole frontend and 44 passing tests.
+
+**"Live" means the code path, not a receiver.** Nothing connects the monitor to a
+radio yet: it has only been fed simulated samples. At 2.4 GHz, `elrs24.py` starts
+from ready-made (time, channel) lists, so there is no 2.4 GHz signal detector yet,
+and two links on the air at once are not separated (0 of 12 trials named either).
+
+### Fixed on 2026-12-28
+
+- **Returning ExpressLRS links.** They were compared with earlier links before
+  their ID was known, so they never matched: each return made a new row and a false
+  `shared-id` warning. `LinkTracker` now compares again once the ID is known
+  (`_came_back`), and `Monitor._renumber` gives the packets the old number.
+- **SiK factory ID.** A different pair on ID 25 was reported as the first one coming
+  back. An ID now proves a return only if it is not 25 and has not been heard from
+  two links at once (`_tells_apart`).
+- **ExpressLRS ID in a narrow view.** `match_offset` counted the sync channel, which
+  every ID uses at the same place, so three channels in view never gave an ID.
+- **Unfamiliar widths.** Packets that fitted no known width vanished without a trace.
+  They are now listed as `Unknown`.
+- **Row of a link that is away.** It was missing from the viewer until the link
+  returned. It now stays, greyed.
 
 ---
 
@@ -198,13 +223,17 @@ air and returned is a **guess**, because:
 ### What the current code actually does
 The `same_radio()` methods decide whether a returning link is an existing one:
 - `HopLink.same_radio` (SiK): compares channel grid + hop order — a genuine, fairly
-  strong fingerprint, but subject to the non-uniqueness trap above.
+  strong fingerprint, but subject to the non-uniqueness trap above. `_tells_apart`
+  therefore also requires a recovered ID that is not 25 and not shared.
 - `ElrsLink.same_radio`: now **`self.uid4 is not None and self.uid4 == other.uid4`**
   — a returning ExpressLRS link is only the same link if the recovered 4-byte UID
-  matches. This is correct positive re-ID; a link whose ID was never recovered
+  matches. The ID takes about 0.5 to 4 s, so the check runs when it arrives, and the
+  "new link" alert waits up to 1.5 s for it. This is correct positive re-ID; a link whose ID was never recovered
   will not be merged on rate alone (good — that is the honest behaviour).
 - `FixedLink.same_radio`: within 12 kHz of frequency — weak; a placeholder for
-  genuinely unidentified fixed-frequency signals.
+  genuinely unidentified fixed-frequency signals. It still merges silently, and
+  should move to the yellow state in §5.
+- `UnknownLink.same_radio`: always False. Width and length describe a type of radio.
 
 **Action for the new session:** for the protocols still to come that have **no
 recoverable ID** (Crossfire, Tracer, FASST, DJI, or any Layer-B-only link), do

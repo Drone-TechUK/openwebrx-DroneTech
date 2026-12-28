@@ -72,19 +72,23 @@ def match_offset(observations, count, candidates, version=0, need=8, margin=3):
 
     `need` is the fewest agreements to believe; `margin` is how many times the
     next best it must beat, which keeps a wrong ID or a coincidence from winning.
+
+    The sync channel is left out. Every ID uses it at the same place in each
+    block, so it says nothing about which ID this is, and a receiver that hears
+    only a few channels would find that every ID seems to fit.
     """
-    if len(observations) < need:
+    observations = [(hop, ch) for hop, ch in observations if ch != count // 2]
+    if len(observations) < need or not candidates:
         return None
     seqc = sequence_count(count)
+    hops, heard = np.array(observations).T
+    turns = (np.arange(seqc)[:, None] + hops) % seqc
     scored = []
     for uid in candidates:
-        seq = fhss_sequence(uid_seed(uid, version), count)
-        best = 0
-        for off in range(seqc):
-            agree = sum(seq[(off + hop) % seqc] == ch for hop, ch in observations)
-            if agree > best:
-                best, best_off = agree, off
-        scored.append((best, uid, best_off))
+        seq = np.array(fhss_sequence(uid_seed(uid, version), count))
+        agree = (seq[turns] == heard).sum(axis=1)
+        off = int(agree.argmax())
+        scored.append((int(agree[off]), uid, off))
     scored.sort(reverse=True)
     top = scored[0]
     rival = scored[1][0] if len(scored) > 1 else 0

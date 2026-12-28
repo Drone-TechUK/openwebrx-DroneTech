@@ -19,6 +19,7 @@ class SikLink:
     """A pair of SiK telemetry radios: an aircraft end and a ground end."""
 
     kind = "SiK telemetry"
+    width = 128000
 
     def __init__(self, net_id, band, start=0.0, stop=1e9, air_db=25.0, ground_db=35.0,
                  air_rate=900, ground_rate=60, duty=100, ppm=0.0, crystals=(0.0, 0.0)):
@@ -81,6 +82,7 @@ class ElrsLink:
     """An ExpressLRS 868 MHz control link, hopping on its real ID-seeded order."""
 
     kind = "ExpressLRS 868"
+    width = 500000
 
     def __init__(self, uid4, packet_rate=100, start=0.0, stop=1e9, ground_db=35.0, air_db=18.0,
                  telemetry=32, ppm=0.0, version=0):
@@ -113,10 +115,31 @@ class ElrsLink:
         return np.exp(2j * np.pi * np.cumsum((position - 0.5) * 500000) / rate)
 
 
+class Hopper:
+    """A made-up hopping link, for signals the monitor has no name for."""
+
+    kind = "Unknown"
+
+    def __init__(self, channels, width, length, interval, start=0.0, stop=1e9, level_db=28.0):
+        self.channels, self.width, self.length, self.interval = channels, width, length, interval
+        self.start, self.stop, self.levels = start, stop, (level_db, level_db)
+
+    def packets(self, end, rng):
+        times = np.arange(self.start + rng.uniform(0, self.interval), min(end, self.stop), self.interval)
+        return [(float(t), self.length, float(rng.choice(self.channels)), self.levels[0], 0) for t in times]
+
+    def waveform(self, count, rate, rng):
+        # frequency-shift keying at half a bit per hertz, which fills about `width`
+        bits = rng.integers(0, 2, int(count * self.width / 2 / rate) + 3) * 2.0 - 1
+        shape = bits[(np.arange(count) * (self.width / 2 / rate)).astype(np.int64)]
+        return np.exp(2j * np.pi * np.cumsum(shape) * self.width / 4 / rate)
+
+
 class KeyFob:
     """A one-button remote: a few short on-off bursts on one frequency."""
 
     kind = "Key fob"
+    width = 128000
 
     def __init__(self, frequency, presses, level=30.0):
         self.frequency, self.presses, self.levels = frequency, presses, (level, level)
@@ -196,8 +219,7 @@ class Scene:
         count, start = int(length * self.rate), int(t * self.rate)
         offset = frequency - self.centre
         # levels are quoted above the noise in the signal's own bandwidth
-        width = 500000 if isinstance(self.links[i], ElrsLink) else 128000
-        power = self.NOISE_DB + level + 10 * np.log10(width / self.rate)
+        power = self.NOISE_DB + level + 10 * np.log10(self.links[i].width / self.rate)
         if abs(offset) > self.rate * 0.56:
             return start, np.zeros(0)
         # the dongle's filter weakens the outer edges of its view

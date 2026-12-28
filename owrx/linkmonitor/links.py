@@ -24,7 +24,9 @@ class Link:
     def __init__(self, number, kind, detail, found_at, first):
         self.number, self.kind, self.detail = number, kind, detail
         self.found_at, self.first, self.last = found_at, first, first
+        self.began = first      # the first packet since it last came on the air
         self.active = True
+        self.waiting = None     # an alert held back while the link is identified
         self.count = 0
         self.levels = []
         self.frequencies = Counter()
@@ -34,12 +36,17 @@ class Link:
         self.count += 1
         self.last = max(self.last, packet.end)
         self.first = min(self.first, packet.start)
+        self.began = min(self.began, packet.start)
         if packet.clean:
             self.levels.append((packet.start, packet.level))
             self.frequencies[self.channel(packet.frequency)] += 1
 
     def channel(self, frequency):
         return round(frequency / 10000) * 10000
+
+    def due(self, packet):
+        """True if this packet starts just when the link was due to send one."""
+        return False
 
     def strength(self, now, span=2.0):
         """The stronger end of the link, in dB over the noise, or None."""
@@ -88,6 +95,10 @@ class HopLink(Link):
         if into + packet.length > self.step + self.EDGE:
             return None
         return int(n), into
+
+    def due(self, packet):
+        into = (packet.start - self.origin) % self.step
+        return abs(into - self.OPENING) < self.SHARP
 
     def expects(self, packet):
         """True if this is exactly where and when the link's next window opens."""
@@ -308,6 +319,7 @@ class ElrsLink(Link):
     """ExpressLRS on 868/915 MHz: wide chirps on a strict timetable."""
 
     TOLERANCE = 0.0004
+    HOPS = 400          # the most recent hops kept for working out the ID
 
     def __init__(self, number, found_at, rate, length, origin, first):
         super().__init__(number, "ExpressLRS 868", "%d packets a second" % rate, found_at, first)
@@ -326,7 +338,10 @@ class ElrsLink(Link):
             start_f, spread, count = ELRS_868_BAND
             channel = round((packet.frequency - start_f) / spread)
             if 0 <= channel < count:
-                self.hops.setdefault(hop, {})
+                if hop not in self.hops:
+                    self.hops[hop] = {}
+                    if len(self.hops) > self.HOPS:
+                        del self.hops[next(iter(self.hops))]
                 self.hops[hop][channel] = self.hops[hop].get(channel, 0) + 1
 
     def identify(self, teams, need=12):
@@ -342,6 +357,9 @@ class ElrsLink(Link):
     def late(self, packet):
         x = (packet.start - self.origin) / self.interval
         return (x - round(x)) * self.interval
+
+    def due(self, packet):
+        return abs(self.late(packet)) <= self.TOLERANCE
 
     def matches(self, packet):
         late = self.late(packet)
@@ -375,7 +393,9 @@ class ElrsLink(Link):
         return None
 
     def same_radio(self, other):
-        # only the same four-byte ID is the same link; rate alone is not enough
+        # Only the same four-byte ID is the same link; rate alone is not enough.
+        # A link that has just appeared has no ID yet, so LinkTracker asks this
+        # again once the ID is known.
         return self.uid4 is not None and self.uid4 == other.uid4
 
 
@@ -396,10 +416,68 @@ class FixedLink(Link):
         return abs(self.frequency - other.frequency) < 12000
 
 
+# packet widths that can start a link of a known type
+SIK_WIDTH, ELRS_WIDTH = (80e3, 140e3), (420e3, 600e3)
+
+
+def unfamiliar(width):
+    """True for a bandwidth that no link type here is known to use."""
+    return not any(low <= width <= high for low, high in (SIK_WIDTH, ELRS_WIDTH))
+
+
+class UnknownLink(Link):
+    """Repeated packets of one width and length that match no known type.
+
+    Listed so that the signal is not missed. Two alike share one entry, because
+    nothing here tells them apart, so it stands for at least one transmitter.
+    """
+
+    NEEDED = 8          # packets before it is believed
+    SPAN = 1.0          # seconds they must cover
+    ALIKE = 0.2         # how much width and length may differ, as a share
+    CHANNELS = 4        # a thin signal must hop: the rest are remotes and carriers
+
+    def __init__(self, number, found_at, width, length, hops, first):
+        size = "%.1f MHz" % (width / 1e6) if width >= 950e3 else "%d kHz" % (round(width / 1e4) * 10)
+        super().__init__(number, "Unknown", "%s, about %s wide" % (
+            "hops" if hops else "stays on one frequency", size), found_at, first)
+        self.width, self.length = width, length
+
+    @classmethod
+    def alike(cls, packet, width, length):
+        return abs(packet.width - width) < cls.ALIKE * width and abs(packet.length - length) < cls.ALIKE * length
+
+    def matches(self, packet):
+        return packet.clean and self.alike(packet, self.width, self.length)
+
+    @classmethod
+    def form(cls, pool, number, now):
+        best = []
+        for p in pool[-12:]:
+            group = [q for q in pool if cls.alike(q, p.width, p.length)]
+            if len(group) > len(best):
+                best = group
+        if len(best) < cls.NEEDED or max(p.start for p in best) - min(p.start for p in best) < cls.SPAN:
+            return None
+        width = statistics.median(p.width for p in best)
+        channels = {round(p.frequency / max(width / 2, 20e3)) for p in best}
+        if width < SIK_WIDTH[0] and len(channels) < cls.CHANNELS:
+            return None
+        length = statistics.median(p.length for p in best)
+        link = cls(number, now, width, length, len(channels) > 2, min(p.start for p in best))
+        mine = [p for p in best if link.matches(p)]
+        return (link, mine) if len(mine) >= cls.NEEDED else None
+
+    def same_radio(self, other):
+        # width and length describe a type of radio, not one radio
+        return False
+
+
 class LinkTracker:
     KEEP = 4.0          # seconds an unexplained packet is remembered
     SILENT = 3.0        # seconds without a packet before a link has stopped
     SETTLING = 5.0      # links found this early were already on the air
+    HOLD = 1.5          # seconds a new link's alert may wait for its ID: most have one by then
 
     def __init__(self, low, high, network_ids=True, teams=()):
         self.low, self.high = low, high
@@ -407,6 +485,7 @@ class LinkTracker:
         self.network_ids = network_ids
         self.teams = list(teams)       # (name, four-byte ID) of registered ExpressLRS links
         self.checked, self.warned, self.seen = 0.0, set(), set()
+        self.shared = set()     # IDs heard from two links at once
         self.links, self.pool, self.events = [], [], []
         self.number = 0
         self.raised = False
@@ -419,13 +498,15 @@ class LinkTracker:
                 p.link = 0      # only partly in view
                 continue
             narrow, wide = 70e3 <= p.width <= 200e3, 380e3 <= p.width <= 600e3
-            # the link that expected it comes first
-            order = sorted(self.links, key=lambda x: not (narrow and x.active and isinstance(x, HopLink) and x.expects(p)))
+            # the link that expected it comes first, and unknown types come last
+            order = sorted(self.links, key=lambda x: isinstance(x, UnknownLink) or -(
+                narrow and x.active and isinstance(x, HopLink) and x.expects(p)))
             for link in order:
                 if link.active and (
                         isinstance(link, HopLink) and narrow or
                         isinstance(link, ElrsLink) and wide or
-                        isinstance(link, FixedLink) and p.width < 200e3) and link.matches(p):
+                        isinstance(link, FixedLink) and p.width < 200e3 or
+                        isinstance(link, UnknownLink) and unfamiliar(p.width)) and link.matches(p):
                     link.take(p)
                     break
             else:
@@ -437,6 +518,9 @@ class LinkTracker:
             self._identify(now)
             if self.teams:
                 self._identify_elrs(now)
+        for link in self.links:
+            if link.waiting and now >= link.began + self.HOLD:
+                self._announce(link, now)
         self._noise(now, rise_db)
         expired = [p for p in self.pool if p.start < now - self.KEEP]
         self.pool = [p for p in self.pool if p.start >= now - self.KEEP]
@@ -448,11 +532,11 @@ class LinkTracker:
         while True:
             recent = [p for p in self.pool if p.begins and p.start > now - 3.2]
             clean = [p for p in recent if p.clean]
-            narrow = [p for p in recent if 80e3 <= p.width <= 140e3]
-            wide = [p for p in clean if 420e3 <= p.width <= 600e3]
+            narrow = [p for p in recent if SIK_WIDTH[0] <= p.width <= SIK_WIDTH[1]]
+            wide = [p for p in clean if ELRS_WIDTH[0] <= p.width <= ELRS_WIDTH[1]]
             found = HopLink.form(narrow, self.number + 1, now) or ElrsLink.form(wide, self.number + 1, now)
             if not found:
-                found = self._fixed(clean, now)
+                found = self._fixed(clean, now) or UnknownLink.form(self._unexplained(clean), self.number + 1, now)
             if not found:
                 return
             link, mine = found
@@ -465,13 +549,10 @@ class LinkTracker:
                     twin.take(p)
                 self.pool = [p for p in self.pool if id(p) not in taken]
                 continue
-            again = next((x for x in self.links if type(x) is type(link) and not x.active and x.same_radio(link)), None)
+            again = next((x for x in self.links if type(x) is type(link) and not x.active
+                          and x.same_radio(link) and self._tells_apart(x)), None)
             if again is not None:
-                # keep the old number, name and first-heard time
-                link.number, link.first, link.count = again.number, again.first, again.count
-                if isinstance(link, HopLink):
-                    link.network, link.identified = again.network, again.identified
-                self.links.remove(again)
+                self._carry_over(again, link)
                 kind = "resumed"
             else:
                 self.number += 1
@@ -489,7 +570,50 @@ class LinkTracker:
                     began = min(began, p.start)
             self.links.append(link)
             self.links.sort(key=lambda x: x.number)
-            self.events.append({"kind": kind, "t": began, "raised": now, "link": link.number})
+            link.waiting = {"kind": kind, "t": began, "raised": now, "link": link.number}
+            # an identified link has gone quiet: this may be it, so find out before raising an alarm
+            if not (isinstance(link, ElrsLink) and any(
+                    isinstance(x, ElrsLink) and x.uid4 is not None and x.last < link.began for x in self.links)):
+                self._announce(link, now)
+
+    def _announce(self, link, now):
+        if link.waiting:
+            self.events.append(dict(link.waiting, raised=now))
+            link.waiting = None
+
+    def _tells_apart(self, link):
+        """True if this link's ID can prove that a returning link is the same one.
+
+        An ID that is the factory setting, or that two links have used at once,
+        only shows that the settings match. Without an ID there is no proof.
+        """
+        if isinstance(link, HopLink):
+            return link.network not in (None, sik.FACTORY_ID) and link.network not in self.shared
+        if isinstance(link, ElrsLink):
+            return link.uid4 is not None and link.uid4 not in self.shared
+        return True
+
+    def _carry_over(self, old, link):
+        """Give a link that has come back its old number, ID and history."""
+        link.number, link.first, link.found_at = old.number, old.first, old.found_at
+        link.count += old.count
+        link.identified = getattr(old, "identified", None)
+        if isinstance(link, HopLink):
+            link.network = old.network
+        self.links.remove(old)
+
+    def _came_back(self, old, link, now):
+        """A link listed as new has turned out to be one that went off the air."""
+        was = link.number
+        if old.active:
+            # it was away for less time than it takes to call a link stopped
+            self.events.append({"kind": "stopped", "t": old.last, "raised": now, "link": old.number})
+        self._carry_over(old, link)
+        self.links.sort(key=lambda x: x.number)
+        if link.waiting and was == self.number:
+            self.number -= 1    # nobody was told about that number
+        link.waiting = None
+        self.events.append({"kind": "resumed", "t": link.began, "raised": now, "link": link.number, "was": was})
 
     def _identify(self, now):
         hops = [x for x in self.links if x.active and isinstance(x, HopLink)]
@@ -507,31 +631,49 @@ class LinkTracker:
                     self.links.remove(b)
                     self.events.append({"kind": "merged", "t": now, "raised": now, "link": b.number, "into": a.number})
                     return
+                old, new = sorted((a, b), key=lambda x: x.began)
+                if old.last < new.began:
+                    # one after the other is a link that came back, not two that clash
+                    if self._tells_apart(old):
+                        self._came_back(old, new, now)
+                        return
+                    continue
                 self.warned.add((a.number, b.number))
+                self.shared.add(a.network)
                 self.events.append({"kind": "shared-id", "t": b.first, "raised": now, "link": b.number,
                                     "links": [a.number, b.number], "network": a.network})
 
     def _identify_elrs(self, now):
-        found = {}
-        for link in self.links:
-            if isinstance(link, ElrsLink) and link.uid4 is not None:
-                found.setdefault(link.uid4, []).append(link.number)
-        for link in self.links:
+        for link in list(self.links):
             if not (isinstance(link, ElrsLink) and link.active and link.uid4 is None):
                 continue
             got = link.identify(self.teams)
             if got:
                 link.uid4 = got[0]
                 link.team = next((name for name, uid in self.teams if uid == got[0]), None)
+                same = [x for x in self.links if x is not link and isinstance(x, ElrsLink) and x.same_radio(link)]
+                clash = next((x for x in same if x.last >= link.began), None)
+                if same and clash is None and self._tells_apart(link):
+                    self._came_back(max(same, key=lambda x: x.last), link, now)
+                    continue
                 link.identified = now
+                self._announce(link, now)
                 self.events.append({"kind": "identified", "t": link.first, "raised": now,
                                     "link": link.number, "label": link.label()})
-                mates = found.get(link.uid4, [])
-                if mates and (mates[0], link.number) not in self.warned:
-                    self.warned.add((mates[0], link.number))
-                    self.events.append({"kind": "shared-id", "t": link.first, "raised": now,
-                                        "link": link.number, "links": [mates[0], link.number], "network": link.label()})
-                found.setdefault(link.uid4, []).append(link.number)
+                if clash is not None:
+                    self.shared.add(link.uid4)
+                    self.warned.add((clash.number, link.number))
+                    self.events.append({"kind": "shared-id", "t": link.first, "raised": now, "link": link.number,
+                                        "links": [clash.number, link.number], "network": link.label()})
+
+    def _unexplained(self, clean):
+        """Packets of unfamiliar width that are not two known links heard as one.
+
+        Links that send at the same moment on neighbouring channels look like
+        one wide packet, which starts when one of them was due.
+        """
+        known = [x for x in self.links if x.active]
+        return [p for p in clean if unfamiliar(p.width) and not any(x.due(p) for x in known)]
 
     def _fixed(self, clean, now):
         groups = defaultdict(list)

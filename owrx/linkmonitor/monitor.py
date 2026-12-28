@@ -20,13 +20,33 @@ class Monitor:
     def feed(self, raw):
         power, rise = self.spectrum.feed(raw)
         packets = self.finder.feed(power, rise)
-        self.now += len(power) * self.spectrum.step
-        events = self.tracker.feed(packets, self.now, 10 * math.log10(rise))
         if self.history is not None:
             self.history.add(power)
+        return self.track(packets, len(power) * self.spectrum.step, rise)
+
+    def track(self, packets, seconds, rise=1.0):
+        """Take the packets found in the next `seconds` of signal."""
+        self.now += seconds
+        events = self.tracker.feed(packets, self.now, 10 * math.log10(rise))
         self.packets += packets
         self.events += events
+        for e in events:
+            if "was" in e:
+                self._renumber(e["was"], e["link"], e["t"])
         self.states.append((self.now, rise, [
             (x.number, x.strength(self.now), x.rate(self.now)) for x in self.tracker.links if x.active
         ]))
         return events
+
+    def _renumber(self, was, number, since):
+        """A link that came back was first listed as a new one: give its packets the old number."""
+        for p in reversed(self.packets):
+            if p.end < since - 1:       # packets are only roughly in order
+                break
+            if p.link == was:
+                p.link = number
+        for i in range(len(self.states) - 1, -1, -1):
+            t, rise, links = self.states[i]
+            if t < since:
+                break
+            self.states[i] = t, rise, [(number if n == was else n, s, r) for n, s, r in links]

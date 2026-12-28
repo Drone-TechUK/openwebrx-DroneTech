@@ -7,15 +7,27 @@ from owrx.linkmonitor.links import LinkTracker
 from owrx.linkmonitor.monitor import Monitor
 from owrx.linkmonitor.packets import Packet
 from owrx.linkmonitor import sik
-from owrx.linkmonitor.simulator import ElrsLink, KeyFob, NoiseBurst, Scene, SikLink
+from owrx.linkmonitor.simulator import ElrsLink, Hopper, KeyFob, NoiseBurst, Scene, SikLink
 
 LOW, HIGH = (433050000, 434790000), (865000000, 868000000)
 
 
-def listen(centre, sources, seconds, seed=1):
-    monitor = Monitor(centre)
-    for raw in Scene(centre, sources, seconds, seed=seed).blocks():
+def listen(centre, sources, seconds, seed=1, rate=2400000, **options):
+    monitor = Monitor(centre, rate, **options)
+    for raw in Scene(centre, sources, seconds, rate, seed=seed).blocks():
         monitor.feed(raw)
+    return monitor
+
+
+def follow(centre, sources, seconds, rate=6500000, seed=1, **options):
+    """The same without the radio signal: the packets go straight to the tracker, which is far quicker."""
+    monitor = Monitor(centre, rate, **options)
+    sent = Scene(centre, sources, seconds, rate, seed=seed).packets
+    heard = [Packet(t, t + length, f, sources[i].width, level, not any(
+        j != i and s < t + length and t < s + long and abs(f - g) < 500e3 for s, long, g, _, j in sent[max(0, n - 6):n + 7]))
+        for n, (t, length, f, level, i) in enumerate(sent)]
+    for block in range(int(seconds * 4)):
+        monitor.track([p for p in heard if block <= p.end * 4 < block + 1], 0.25)
     return monitor
 
 
@@ -130,6 +142,117 @@ class MonitorTest(TestCase):
         monitor = listen(433920000, [NoiseBurst(3, 7, 15)], 10)
         self.assertEqual(kinds(monitor), ["noise-up", "noise-down"])
         self.assertAlmostEqual(monitor.events[0]["db"], 15, delta=1)
+
+
+class ReturningLinkTest(TestCase):
+    """A link that comes back keeps its row only if its ID proves it is the same one."""
+
+    AQUILA, KESTREL = (0x12, 0x34, 0x56, 0x78), (0x5C, 0xB2, 0x19, 0x40)
+    TEAMS = [("Aquila", AQUILA), ("Kestrel", KESTREL)]
+
+    def elrs(self, sources, seconds, hear=follow):
+        return hear(866425000, sources, seconds, rate=6500000, teams=self.TEAMS)
+
+    def test_a_registered_elrs_link_keeps_its_number(self):
+        monitor = self.elrs([ElrsLink(self.AQUILA, 100, 0, 2), ElrsLink(self.AQUILA, 100, 5.5)], 7, listen)
+        self.assertEqual(kinds(monitor), ["present", "identified", "stopped", "resumed"])
+        link, = monitor.tracker.links
+        self.assertEqual((link.number, link.team, link.active), (1, "Aquila", True))
+        # nothing is left under the number it had before it was recognised
+        self.assertEqual({p.link for p in monitor.packets if p.link}, {1})
+        self.assertEqual({n for _, _, links in monitor.states for n, _, _ in links}, {1})
+        self.assertEqual(link.count, sum(p.link == 1 for p in monitor.packets))
+
+    def test_a_link_recognised_late_moves_back_to_its_row(self):
+        # with 3 of 13 channels in view the ID takes seconds, so the alert goes out first
+        monitor = follow(866500000, [ElrsLink(self.AQUILA, 100, 0, 5), ElrsLink(self.AQUILA, 100, 9)], 15,
+                         rate=2400000, teams=self.TEAMS)
+        self.assertEqual(kinds(monitor), ["present", "identified", "stopped", "started", "resumed"])
+        started, resumed = monitor.events[-2:]
+        self.assertLess(started["raised"] - 9, 2)
+        self.assertEqual((started["link"], resumed["link"], resumed["was"]), (2, 1, 2))
+        self.assertEqual([x.number for x in monitor.tracker.links], [1])
+        self.assertEqual({p.link for p in monitor.packets if p.link}, {1})
+
+    def test_a_short_break_is_not_a_clash(self):
+        monitor = self.elrs([ElrsLink(self.AQUILA, 100, 0, 3), ElrsLink(self.AQUILA, 100, 4.5033)], 7)
+        self.assertEqual(kinds(monitor), ["present", "identified", "stopped", "resumed"])
+        self.assertEqual([x.number for x in monitor.tracker.links], [1])
+
+    def test_another_link_starting_later_still_raises_an_alert(self):
+        stranger = (0xAA, 0xBB, 0xCC, 0xDD)
+        monitor = self.elrs([ElrsLink(self.AQUILA, 100, 0, 2), ElrsLink(stranger, 100, 6)], 9)
+        self.assertEqual(kinds(monitor), ["present", "identified", "stopped", "started"])
+        self.assertLess(monitor.events[-1]["raised"] - 6, 2)
+        self.assertEqual([x.number for x in monitor.tracker.links], [1, 2])
+
+    def test_two_links_on_one_elrs_id_raise_a_warning(self):
+        monitor = self.elrs([ElrsLink(self.AQUILA, 100, 0, ppm=-3), ElrsLink(self.AQUILA, 50, 2, ppm=4)], 8)
+        warning = [e["links"] for e in monitor.events if e["kind"] == "shared-id"]
+        self.assertEqual(warning, [[1, 2]])
+        self.assertNotIn("resumed", kinds(monitor))
+
+    def test_the_factory_id_does_not_prove_it_is_the_same_radio(self):
+        first = SikLink(sik.FACTORY_ID, LOW, 0, 5, duty=10, crystals=(5, -3))
+        other = SikLink(sik.FACTORY_ID, LOW, 10, duty=10, crystals=(-8, 9), ppm=12)
+        monitor = follow(433920000, [first, other], 14)
+        self.assertEqual(kinds(monitor), ["present", "stopped", "started"])
+        self.assertEqual([x.number for x in monitor.tracker.links], [1, 2])
+
+    def test_an_id_two_links_have_used_proves_nothing_later(self):
+        monitor = follow(433920000, [SikLink(61, LOW, duty=10), SikLink(61, LOW, 3, 8, duty=10, ppm=6),
+                                     SikLink(61, LOW, 14, duty=10, ppm=6)], 18, seed=2)
+        self.assertIn("shared-id", kinds(monitor))
+        self.assertNotIn("resumed", kinds(monitor))
+
+    def test_a_link_that_returns_is_listed_while_it_is_away(self):
+        monitor = follow(433920000, [SikLink(61, LOW, 0, 4, duty=10), SikLink(61, LOW, 9, duty=10)], 11)
+        self.assertLess(monitor.tracker.links[0].found_at, 4)
+
+
+class NarrowViewTest(TestCase):
+    def test_an_elrs_link_is_identified_from_three_of_its_channels(self):
+        # an RTL-SDR on the event's 865-868 MHz band hears 3 of the 13, one of them the sync channel
+        uid = (0x12, 0x34, 0x56, 0x78)
+        monitor = listen(866500000, [ElrsLink(uid, 100)], 7, teams=[("Aquila", uid), ("Kestrel", (0x5C, 0xB2, 0x19, 0x40))])
+        self.assertEqual([x.team for x in monitor.tracker.links], ["Aquila"])
+
+
+class UnknownSignalTest(TestCase):
+    def test_a_hopping_signal_of_unfamiliar_width_is_listed(self):
+        channels = [865.8e6 + i * 2e5 for i in range(8)]
+        monitor = listen(866500000, [Hopper(channels, 300e3, 0.0055, 0.009, start=1)], 5)
+        link, = monitor.tracker.links
+        self.assertEqual(link.kind, "Unknown")
+        self.assertIn("hops", link.detail)
+        self.assertLess(monitor.events[0]["raised"] - 1, 2)
+
+    def test_two_kinds_of_unknown_signal_are_two_entries(self):
+        tracker = LinkTracker(2430e6, 2450e6)
+        packets = [Packet(t, t + length, 2432e6 + 1e6 * (i * 7 % 16), width, 20.0, True)
+                   for width, length, step in ((812e3, 0.0033, 0.02), (1e6, 0.0015, 0.011))
+                   for i in range(200) for t in [i * step] if t < 2]
+        for quarter in range(1, 9):
+            tracker.feed([p for p in packets if quarter / 4 - 0.25 <= p.start < quarter / 4], quarter / 4)
+        self.assertEqual(sorted(x.detail for x in tracker.links), ["hops, about 1.0 MHz wide", "hops, about 810 kHz wide"])
+
+    def test_two_known_links_heard_as_one_packet_are_not_a_third(self):
+        # sending together on neighbouring channels, they look like one packet twice as wide
+        monitor = follow(866425000, [ElrsLink((0x12, 0x34, 0x56, 0x78), 100, ppm=0)], 1)
+        link, = monitor.tracker.links
+        start = [p.start for p in monitor.packets][-1]
+        merged = [Packet(start + n * 0.09, start + n * 0.09 + 0.0088, 866.2e6 + 525e3 * (n % 3), 1.1e6, 25.0, True) for n in range(1, 30)]
+        for block in range(4, 14):
+            monitor.track([p for p in merged if block <= p.end * 4 < block + 1], 0.25)
+        self.assertEqual([x.number for x in monitor.tracker.links], [link.number])
+
+    def test_mixed_short_signals_are_not_a_link(self):
+        tracker = LinkTracker(2430e6, 2450e6)
+        packets = [Packet(i * 0.05, i * 0.05 + 0.0005 * 1.5 ** (i % 7), 2432e6 + 1e6 * (i * 7 % 16), 650e3 * 1.45 ** (i % 5), 20.0, True)
+                   for i in range(40)]
+        for quarter in range(1, 9):
+            tracker.feed([p for p in packets if quarter / 4 - 0.25 <= p.start < quarter / 4], quarter / 4)
+        self.assertEqual(tracker.links, [])
 
 
 class HistoryTest(TestCase):

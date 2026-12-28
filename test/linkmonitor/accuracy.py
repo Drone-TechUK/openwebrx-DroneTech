@@ -25,7 +25,7 @@ def trial(job):
     rng = np.random.default_rng(seed)
     if band == "ExpressLRS 868":
         centre = 866500000
-        links = [ElrsLink(int(rng.integers(1 << 30)), int(rng.choice((50, 100, 200))), STARTS if i == count - 1 else 0,
+        links = [ElrsLink(tuple(int(x) for x in rng.integers(0, 256, 4)), int(rng.choice((50, 100, 200))), STARTS if i == count - 1 else 0,
                           ground_db=rng.uniform(20, 36), air_db=rng.uniform(12, 28), ppm=rng.uniform(-10, 10))
                  for i in range(count)]
     else:
