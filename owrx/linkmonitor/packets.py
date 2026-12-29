@@ -113,13 +113,14 @@ class Packet:
 
 
 class _Track:
-    __slots__ = ("first", "last", "low", "high", "rows", "total", "head", "tail", "clean", "recent", "peaks", "full", "across")
+    __slots__ = ("first", "last", "low", "high", "rows", "total", "waiting", "head", "tail", "clean", "recent", "peaks", "full", "across")
 
     def __init__(self, row, low, high, clean):
         self.first = self.last = row
         self.low, self.high = low, high
         self.rows, self.clean = 0, clean
-        self.total = np.zeros(BINS)
+        self.total = None   # the power in each bin, summed over its rows
+        self.waiting = []   # rows of this block that are still to be added to it
         self.head = self.tail = 0.0
         self.recent = []
         self.peaks = []     # the strongest bin in each row
@@ -182,10 +183,11 @@ class PacketFinder:
                           float(10 * np.log10(shape.max()))))
         return found
 
-    def _count(self, mask, power):
-        self.there += mask.sum(axis=0)
+    def _count(self, low, high, power):
+        """Note how often each bin held a signal, from where the runs begin and end."""
+        self.there += np.cumsum(np.bincount(low, minlength=BINS) - np.bincount(high, minlength=BINS))
         self.power += power.sum(axis=0)
-        self.rows += len(mask)
+        self.rows += len(power)
         if self.rows * self.step >= self.SPELL:
             self.spells = (self.spells + [(self.there / self.rows, self.power / self.rows)])[-self.SPELLS:]
             self.there, self.power, self.rows = np.zeros(BINS), np.zeros(BINS), 0
@@ -197,35 +199,69 @@ class PacketFinder:
             return found
         total = np.cumsum(np.pad(power, ((0, 0), (4, 3)), mode="edge"), axis=1)
         smooth = (total[:, 7:] - total[:, :-7]) / 7
-        mask = np.zeros((rows, BINS + 2), np.int8)
-        mask[:, 1:-1] = smooth > self.THRESHOLD * rise
-        mask[:, :4] = mask[:, -4:] = 0
-        self._count(mask[:, 1:-1], power)
-        change = np.diff(mask, axis=1)
-        row_of, low = np.nonzero(change == 1)
-        high = np.nonzero(change == -1)[1]
-        runs = [(r, a, b, float(smooth[r, a:b].max()))
-                for r, a, b in zip(row_of.tolist(), low.tolist(), high.tolist()) if b - a >= 3]
-        strongest = {}
-        for r, a, b, top in runs:
-            if top > strongest.get(r, (0,))[0]:
-                strongest[r] = (top, a, b)
-        for r, a, b, top in runs:
-            peak, c, d = strongest[r]
-            if top < peak * self.SPLASH and a < d + self.NEARBY and b > c - self.NEARBY:
-                continue
-            for a, b, k in self._parts(a, b, smooth[r], self.row + r):
-                line = smooth[r, a:b]
-                keep = np.nonzero(line > line.max() * self.DEPTH)[0]
-                here = power[r]
-                if k is not None:
-                    here = np.full(BINS, rise, power.dtype)
-                    inside = slice(max(0, self.edges[k]), max(0, self.edges[k + 1]))
-                    here[inside] = power[r, inside]
-                self._add(self.row + r, a + int(keep[0]), a + int(keep[-1]) + 1, here, rise, found, k)
+        mask = smooth > self.THRESHOLD * rise
+        # a run never touches the edge of the view, so each begins and ends in one row
+        mask[:, :3] = mask[:, -3:] = False
+        mask = mask.ravel()
+        change = np.flatnonzero(mask[1:] != mask[:-1]) + 1
+        starts, ends = change[0::2], change[1::2]
+        self._count(starts % BINS, ends % BINS, power)
+        enough = ends - starts >= 3
+        starts, ends = starts[enough], ends[enough]
+        if len(starts):
+            self._runs(starts, ends, smooth, power, rise, found)
         self.row += rows
+        for t in self.open:
+            self._sum(t, power)
         self._close(found, rise)
         return found
+
+    def _runs(self, starts, ends, smooth, power, rise, found):
+        """Add runs of bins above the noise to the packets. `starts` and `ends` count bins through all the rows."""
+        flat = smooth.ravel()
+        row, low, high = starts // BINS, starts % BINS, starts % BINS + ends - starts
+        top = np.maximum.reduceat(flat, np.stack((starts, ends), axis=1).ravel())[::2]
+
+        # leave out what splashes from the strongest run of the row
+        begins = np.flatnonzero(np.diff(row, prepend=-1))
+        group = np.cumsum(np.diff(row, prepend=-1) != 0) - 1
+        peak = np.maximum.reduceat(top, begins)
+        first = np.flatnonzero(top == peak[group])
+        first = first[np.diff(group[first], prepend=-1) != 0][group]
+        splash = (top < peak[group].astype(float) * self.SPLASH) & (low < high[first] + self.NEARBY) & (high > low[first] - self.NEARBY)
+        if splash.any():
+            kept = ~splash
+            starts, row, low, high, top = starts[kept], row[kept], low[kept], high[kept], top[kept]
+
+        # and the skirts of each run
+        long = high - low
+        owner = np.repeat(np.arange(len(long)), long)
+        place = np.arange(len(owner)) + np.repeat(starts - np.cumsum(long) + long, long)
+        above = np.flatnonzero(flat[place] > np.repeat(top * self.DEPTH, long))
+        edge = np.flatnonzero(np.diff(owner[above], prepend=-1))
+        inner = place[above[edge]], place[above[np.append(edge[1:], len(above)) - 1]] + 1
+        strength = np.add.reduceat(power.ravel(), np.stack(inner, axis=1).ravel())[::2].tolist()
+        inner = (inner[0] - row * BINS).tolist(), (inner[1] - row * BINS).tolist()
+
+        for i, (r, a, b) in enumerate(zip(row.tolist(), low.tolist(), high.tolist())):
+            parts = self._parts(a, b, smooth[r], self.row + r, power) if self.edges else None
+            if parts is None:
+                self._add(r, inner[0][i], inner[1][i], strength[i], power, rise, found)
+                continue
+            for a, b, k in parts:
+                line = smooth[r, a:b]
+                keep = np.flatnonzero(line > line.max() * self.DEPTH)
+                a, b = a + int(keep[0]), a + int(keep[-1]) + 1
+                self._add(r, a, b, float(power[r, a:b].sum()), power, rise, found, k)
+
+    def _sum(self, t, power):
+        """Add the power of the rows in which a packet was heard in this block."""
+        if t.waiting:
+            first, last = t.waiting[0], t.waiting[-1]
+            rows = power[first:last + 1] if last - first + 1 == len(t.waiting) else power[t.waiting]
+            total = rows.sum(axis=0).astype(float)
+            t.total = total if t.total is None else t.total + total
+            t.waiting = []
 
     def _channel(self, low, high):
         """The channel of the grid that such a signal is in, or None."""
@@ -240,15 +276,14 @@ class PacketFinder:
         """Channels of the grid that a signal has filled until just now, as {channel: its track}."""
         return {self._fills(t): t for t in self.open if t.last >= row - 2 and self._fills(t) is not None}
 
-    def _parts(self, a, b, line, row):
+    def _parts(self, a, b, line, row, power):
         """Cut a run at the edges of the channels, if signals on neighbouring ones have grown together.
 
-        Gives (low, high, channel), and one uncut run without a channel if it may be a single signal.
+        Gives (low, high, channel) for each part, or None if the run may be a single signal.
         """
-        whole = [(a, b, None)]
         inside = [k for k in range(len(self.edges) - 1) if min(b, self.edges[k + 1]) - max(a, self.edges[k]) >= 4]
         if len(inside) < 2:
-            return whole
+            return None
         filled = self._filled(row)
         peak = float(line[a:b].max())
         strong = np.nonzero(line[a:b] > peak * self.DEPTH)[0]
@@ -257,7 +292,7 @@ class PacketFinder:
             # at least one end must be about where a channel ends, or out of view. Strong signals spread a little
             on_grid = low <= 6 or high >= BINS - 6 or min(abs(low - e) for e in self.edges) <= 9 or min(abs(high - e) for e in self.edges) <= 9
             if high - low <= self.SINGLE or not on_grid:
-                return whole
+                return None
         parts = []
         for k in inside:
             c, d = max(a, self.edges[k]), min(b, self.edges[k + 1])
@@ -272,39 +307,50 @@ class PacketFinder:
                 # nor may it fill the gap after a packet. A slow sweep is on the near side for a row or two
                 track, inner = filled[k], slice(max(0, self.edges[k] + 5), max(0, self.edges[k + 1] - 5))
                 track.across = row if across else track.across
+                self._sum(track, power)
                 across = row - track.across <= 2 and line[inner].sum() > 0.2 * track.total[inner].sum() / track.rows
             if across:
                 parts.append((c, d, k))
-        return parts if len(parts) > 1 or any(k in filled for _, _, k in parts) else whole
+        return parts if len(parts) > 1 or any(k in filled for _, _, k in parts) else None
 
     def _gap(self, t):
         return self.THIN_GAP if t.high - t.low <= self.THIN else self.GAP
 
-    def _add(self, row, a, b, line, rise, found, channel=None):
-        track, clean, alone = None, True, channel is None
+    def _add(self, r, a, b, strength, power, rise, found, channel=None):
+        """Add bins `a` to `b` of row `r` in this block to the packet they belong to, or begin a new one."""
+        row, track, clean, over, alone = self.row + r, None, True, None, channel is None
         if self.edges and alone and b - a <= self.SINGLE:
             channel = self._channel(a, b)
         for t in self.open:
-            if t.last >= row - 1 - self._gap(t) and a < t.high + 3 and b > t.low - 3:
+            if t.last < row - 2 and t.last < row - 1 - self._gap(t):
+                over = [t] if over is None else over + [t]
+            elif a < t.high + 3 and b > t.low - 3:
                 if channel is not None and min(b, t.high) - max(a, t.low) < 8 and self._fills(t) not in (None, channel):
                     continue        # they touch, but are on neighbouring channels
                 track = t
                 break
+        if over is not None:
+            for t in over:
+                self.open.remove(t)
+                self._finish(t, found, rise, power)
         if track is not None:
+            wide, since = track.high - track.low, row - track.first
             low, high = min(track.low, a), max(track.high, b)
-            settled = row - track.first >= self.SETTLE
-            joined = (settled and high - low > track.high - track.low + (10 if track.high - track.low > 30 else 5)) or high - low > self.widest
-            track.recent = [x for x in track.recent if x[0] > row - 9] + [(row, a, b)]
-            lost = max(6, 0.4 * (track.high - track.low))
-            # a slow sweep is only ever in one part of its channel, so none of it has left
-            left = track.full > 0.5 * track.rows and row - track.first > 16 and (
-                min(x[1] for x in track.recent) > track.low + lost or
-                max(x[2] for x in track.recent) < track.high - lost)
-            lasting = (row - track.first) * self.step > self.LONGEST
+            joined = high - low > self.widest or since >= self.SETTLE and high - low > wide + (10 if wide > 30 else 5)
+            track.recent.append((row, a, b))
+            left = False
+            if since > 16:
+                lost = max(6, 0.4 * wide)
+                # if it is still as wide as ever, nothing has left. Nor has any of a slow sweep, which is only
+                # ever in one part of its channel
+                if (a > track.low + lost or b < track.high - lost) and track.full > 0.5 * track.rows:
+                    recent = [x for x in track.recent[-40:] if x[0] > row - 9]
+                    left = min(x[1] for x in recent) > track.low + lost or max(x[2] for x in recent) < track.high - lost
+            lasting = since * self.step > self.LONGEST
             if joined or left or lasting:
                 # another signal has joined or left: start again from here
                 self.open.remove(track)
-                self._finish(track, found, rise, cut=joined or left)
+                self._finish(track, found, rise, power, cut=joined or left)
                 track, clean = None, not (joined or left)
             else:
                 track.low, track.high = low, high
@@ -314,17 +360,23 @@ class PacketFinder:
             self.open.append(track)
         if alone:
             track.across = row
-        strength = float(line[a:b].sum())
         if track.last != row or not track.rows:
             track.rows += 1
-            track.total += line
             track.tail = 0.0
+            if alone:
+                track.waiting.append(r)
+            else:
+                # without what its neighbours have on their channels
+                inside = slice(max(0, self.edges[channel]), max(0, self.edges[channel + 1]))
+                line = np.full(BINS, rise, float)
+                line[inside] = power[r, inside]
+                track.total = line if track.total is None else track.total + line
         track.tail += strength
         if track.rows == 1:
             track.head = track.tail
         track.last = row
         if self.sweeps:
-            track.peaks.append((row, a + int(line[a:b].argmax())))
+            track.peaks.append((row, a + int(power[r, a:b].argmax())))
 
     def _lora(self, t):
         """(bandwidth, spreading factor) if the signal sweeps steadily as LoRa does, or None.
@@ -364,14 +416,15 @@ class PacketFinder:
         still = []
         for t in self.open:
             if t.last < self.row - 1 - self._gap(t):
-                self._finish(t, found, rise)
+                self._finish(t, found, rise, None)
             else:
                 still.append(t)
         self.open = still
 
-    def _finish(self, t, found, rise, cut=False):
+    def _finish(self, t, found, rise, power, cut=False):
         if t.rows < 4:
             return
+        self._sum(t, power)
         a, b = max(0, t.low - 2), min(BINS, t.high + 2)
         shape = t.total[a:b] / t.rows - rise
         smooth = np.convolve(shape, np.ones(3) / 3, "same")
