@@ -10,7 +10,7 @@ NAME = "RF link monitor"
 FOLDER = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 STARTER = os.path.join(FOLDER, "Start on Windows.cmd" if sys.platform == "win32" else "Start on Linux.sh")
 PICTURE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "icon.ico" if sys.platform == "win32" else "icon.png")
-# holds the folder for which there are icons already. Someone who deletes them does not want them back
+# This folder, and the icons that were made for it, line by line. Someone who deletes one does not want it back
 DONE = os.path.join(FOLDER, ".icons")
 
 # Everything comes in through the environment, so that no path can be taken for a command
@@ -37,26 +37,35 @@ class IconError(Exception):
     pass
 
 
-def first():
-    """The first time that the monitor is started from this folder: one icon for real use, and one to try it."""
+def _name(options):
+    return NAME + (" simulation" if "--simulate" in options else "")
+
+
+def _done():
+    """The icons that were made since this folder is where it is now."""
     try:
         with open(DONE, encoding="utf-8") as f:
-            if f.read() == FOLDER:
-                return []
+            folder, *names = f.read().split("\n")
+        return names if folder == FOLDER else []
     except (OSError, ValueError):
-        pass
-    return add([]) + add(["--simulate"])
+        return []
+
+
+def first():
+    """The first time that the monitor is started from this folder: one icon for real use, and one to try it."""
+    return [path for options in ([], ["--simulate"]) if _name(options) not in _done() for path in add(options)]
 
 
 def add(options):
     """An icon that starts the monitor with these options. Gives the files that were made."""
     if not os.path.exists(STARTER):
         raise IconError("%s is missing, which an icon would start" % STARTER)
-    name = NAME + (" simulation" if "--simulate" in options else "")
+    name = _name(options)
     try:
         made = _windows(name, options) if sys.platform == "win32" else _linux(name, options)
+        names = [x for x in _done() if x != name]
         with open(DONE, "w", encoding="utf-8") as f:
-            f.write(FOLDER)
+            f.write("\n".join([FOLDER, *names, name]))
     except (OSError, ValueError, subprocess.SubprocessError) as e:
         raise IconError(str(e))
     return made

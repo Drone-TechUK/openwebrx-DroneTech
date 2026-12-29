@@ -62,6 +62,7 @@ RTL-SDR → rtl_tcp → process for each receiver (live.Listener: Follower → M
 | `live.py` | `Listener` runs in a process of its own for each receiver. `Follower` turns what the monitor finds into changes. `Store` keeps the last 30 minutes and gives a page all of it, or just what it lacks. |
 | `server.py` | A small web server from the standard library. Only this computer can reach it, unless `--share` is given. |
 | `logs.py` | `LogBook` writes what the `Store` learns to one SQLite file for each log. `Review` joins logs into one. |
+| `icons.py`, `windows.py` | Icons for a double-click, and what Windows needs when its window is closed. |
 | `__main__.py` | The `linkmonitor` command. |
 
 - **One clock.** Every band counts seconds from the moment the program started. When nothing is received, `Monitor.skip`
@@ -75,7 +76,7 @@ RTL-SDR → rtl_tcp → process for each receiver (live.Listener: Follower → M
 - **Tested** with simulated receivers only. `.github/workflows/link-monitor.yml` runs all the tests on real Windows, Ubuntu and
   ARM machines after each push, and `test_program.py` starts and stops the whole program there. The real `rtl_tcp` was
   started without a receiver. 40 minutes of a busy band used 25 MB and 8% of a core, and stayed there.
-- **Not done:** HackRF input, so 2.4 GHz is not live; double-click installers; deleting old logs by itself; the page in a
+- **Not done:** HackRF input, so 2.4 GHz is not live; deleting old logs by itself; the page in a
   browser on Windows; **and any real receiver.**
 - **Speed** (`tests/speed.py`) on GitHub's machines, 2026-12-29, in seconds of one core for each second of signal, without
   the page. A Pi 5 is likely slower than their ARM machine:
@@ -85,6 +86,23 @@ RTL-SDR → rtl_tcp → process for each receiver (live.Listener: Follower → M
   | 433 MHz, 4 SiK radios | 0.08 | 0.11 | 0.08 |
   | 868 MHz, SiK, ExpressLRS and 2 mLRS | 0.23 | 0.32 | 0.18 |
   | 2.4 GHz, 7 radios and Wi-Fi | 0.47 | 0.74 | 0.52 |
+
+### Starting with a double-click (2026-12-29)
+
+`Start on Windows.cmd` and `Start on Linux.sh` install uv after asking, and run the program with `--starter`. That makes two icons
+on the first start (`icons.py`), one of them for the simulation, and notes it in `.icons`. Ubuntu never runs a script on a
+double-click, so there the first start is a right-click.
+
+- **Closing the window is how people stop it.** On Linux that is SIGHUP. Windows ends every program of a window at once, so
+  `windows.py` holds it off until the log is saved, and ties `rtl_tcp` to its listening process. Left behind, `rtl_tcp` would keep
+  the receiver.
+- **`teams.csv`** in `link-monitor/` is used if no other list is given.
+- **A second start** opens the page of the first, or says which kind is running.
+- **`.desktop` files:** GNOME looks for the first word of `Exec` before it turns `%%` into `%`, so that word is `/bin/sh`.
+- **`.gitattributes`** keeps the line ends of the start files. GitHub's ZIP keeps them, and that the Linux one may be run.
+- **Tested** by `tests/first_start.py` on GitHub's bare Windows and Ubuntu machines after each push: install uv, start
+  without a receiver, make the icons, start the simulation and close the window. On Windows it uses the icon for that. **Not tested:** the warning Windows shows for downloaded files, an icon
+  double-clicked on a real Ubuntu desktop (only through GNOME's `gio launch`), and Raspberry Pi OS.
 
 ### Logs (2026-12-29)
 
@@ -130,7 +148,7 @@ raw 8-bit I/Q  →  Spectrum (FFT + noise floor)  →  PacketFinder (bursts → 
 | `monitor.py` | `Monitor` ties Spectrum + PacketFinder + LinkTracker together. |
 | `history.py` | The waterfall at three zoom levels: `Waterfall` makes the rows, and `History` writes them as greyscale PNG tiles. |
 | `scenarios.py`, `recording.py`, `publish.py` | Build the simulated viewer sessions and write recordings the page can open. |
-| `tests/` | 166 tests, all passing. `live_page.js` and `log_page.js` try the live page and the logs in a browser. `accuracy.py` (raw samples), `field24.py` (many random 2.4 GHz fields, quickly), `crowd868.py` and `shared_ids.py` are measurement harnesses. |
+| `tests/` | 173 tests, all passing. `first_start.py` is for a computer that is thrown away afterwards. `live_page.js` and `log_page.js` try the live page and the logs in a browser. `accuracy.py` (raw samples), `field24.py` (many random 2.4 GHz fields, quickly), `crowd868.py` and `shared_ids.py` are measurement harnesses. |
 
 ### Frontend (`link-monitor/linkmonitor/page/`)
 
@@ -187,7 +205,7 @@ The branch has **everything built so far**:
 - **2.4 GHz ExpressLRS** is detected, counted and named live by `Elrs24Link`, with
   several links on the air at once. See "The 2.4 GHz detector" below.
 - **Team list from a file** (`teams.py`), used by the simulation. See "Naming teams" below.
-- The whole frontend and 166 passing tests.
+- The whole frontend and 173 passing tests.
 
 **No real receiver has been tried.** The monitor can read one, but so far it has only been fed simulated samples.
 

@@ -37,7 +37,7 @@ case " $* " in
 *)
     if ! command -v rtl_tcp >/dev/null; then
         echo "The software for the RTL-SDR is missing."
-        ask "Install it now? This asks for your password." && sudo apt-get install -y rtl-sdr
+        ask "Install it now? This asks for your password." && sudo sh -c "apt-get update -qq; apt-get install -y rtl-sdr"
     fi
     ;;
 esac

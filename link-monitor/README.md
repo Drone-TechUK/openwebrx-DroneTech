@@ -9,43 +9,34 @@ It only receives. It never transmits, and never reads what a link carries.
 
 ## Start it
 
-You need [uv](https://docs.astral.sh/uv/), which fetches Python and everything else by itself.
+[Download the ZIP file](https://github.com/Drone-TechUK/openwebrx-dronetech/archive/refs/heads/dronetech.zip), unpack all of it,
+and open the `link-monitor` folder in it. The first start needs the internet and takes about a minute. After that it works without.
+
+**Windows**
+
+1. Double-click **Start on Windows**. If Windows warns that it does not know the publisher, choose **Run**, or **More info** and then
+   **Run anyway**.
+2. Press Y to let it install [uv](https://docs.astral.sh/uv/), which fetches Python and everything else.
+3. It then says that `rtl_tcp` was not found, unless you have set up a receiver as below. The simulation works without it.
 
 **Ubuntu and Raspberry Pi OS (64-bit)**
 
-```bash
-curl -LsSf https://astral.sh/uv/install.sh | sh
-```
+1. Right-click **Start on Linux.sh** and choose **Run as a Program**. A double-click would only show its text. If that choice is
+   missing, open a terminal in the folder and type `sh Start*Linux.sh`.
+2. Press Enter to let it install uv, and the receiver's software if that is missing.
 
-**Windows**, in PowerShell
+The page opens in your browser, at <http://localhost:8433>. From now on, double-click an icon on the desktop, or find it among your apps:
 
-```powershell
-winget install --id=astral-sh.uv -e
-```
+- **RF link monitor** listens to your receiver.
+- **RF link monitor simulation** shows simulated signals. Try this one first: it needs no receiver.
 
-Open a new terminal afterwards. Then, on any of them, get this folder and try the monitor with simulated signals:
-
-```bash
-git clone -b dronetech https://github.com/Drone-TechUK/openwebrx-dronetech.git
-```
-
-```bash
-cd openwebrx-dronetech/link-monitor
-```
-
-```bash
-uv run linkmonitor --simulate
-```
-
-The page opens in your browser, at <http://localhost:8433>. Press Ctrl+C in the terminal to stop.
+To stop, close the window with the text in it, not just the page. If you start it twice, the second one only opens the page again.
+If Ubuntu does not start the icon on the desktop, right-click it and choose **Allow Launching**. If you move the folder, start it once from
+the start file, which makes new icons.
 
 ## Use an RTL-SDR
 
-**Ubuntu and Raspberry Pi OS:** install the receiver's software, then plug the receiver in.
-
-```bash
-sudo apt install rtl-sdr
-```
+**Ubuntu and Raspberry Pi OS:** the start file offers to install the receiver's software. Then plug the receiver in.
 
 **Windows:**
 
@@ -55,17 +46,28 @@ sudo apt install rtl-sdr
 2. Download `Release.zip` from [rtl-sdr-blog](https://github.com/rtlsdrblog/rtl-sdr-blog/releases). Copy `rtl_tcp.exe` and
    `rtlsdr.dll` from its `x64` folder into this one.
 
-Then, on any of them:
+Then start **RF link monitor**. It listens to 433 MHz. **Listen here** on the page moves the receiver to 868 MHz and back.
+
+To see team names, save your list as `teams.csv` in this folder. It looks like [example-teams.csv](linkmonitor/example-teams.csv), and is
+read at each start. Keep it private.
+
+## Options
+
+In a terminal in this folder, the same start looks like this, and takes options:
 
 ```bash
-uv run linkmonitor --teams teams.csv
+uv run linkmonitor --simulate
 ```
 
-It listens to 433 MHz. **Listen here** on the page moves the receiver to 868 MHz and back.
+Add `--icon` to make an icon that always starts with those options. It takes the place of the usual one:
+
+```bash
+uv run linkmonitor --listen 433 --listen 868 --icon
+```
 
 | To | Add |
 | --- | --- |
-| Show team names | `--teams FILE`, a list like [example-teams.csv](linkmonitor/example-teams.csv). Keep yours private |
+| Use a team list from somewhere else | `--teams FILE` |
 | Start on 868 MHz | `--listen 868` |
 | Use two receivers | `--listen 433 --listen 868` |
 | Use a receiver on another computer, where `rtl_tcp` runs | `--listen 433=192.168.1.20:1234` |

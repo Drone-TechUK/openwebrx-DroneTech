@@ -68,8 +68,12 @@ class IconTest(TestCase):
                 os.remove(path)
             self.assertEqual(icons.first(), [])         # someone who deleted them does not want them back
             with open(icons.DONE, "w") as f:
-                f.write("/somewhere/else")              # the folder has moved, so that the old ones no longer work
-            self.assertEqual(len(icons.first()), len(made))
+                f.write("/somewhere/else\nRF link monitor")     # the folder has moved, so that the old ones no longer work
+            # one with other options is left as it is
+            own = icons.add(["--gain", "15"])
+            self.assertEqual({os.path.basename(x) for x in icons.first()}, {"rf-link-monitor-simulation.desktop"})
+            with open(own[0], encoding="utf-8") as f:
+                self.assertEqual(exec_words(f.read())[2:], ["--gain", "15"])
 
     def test_paths_for_an_icon_are_whole(self):
         here = os.path.abspath("teams.csv")

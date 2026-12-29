@@ -119,6 +119,11 @@ def main(argv=None):
     if o.icon:
         print(make_icons(icons.add, as_icon(sys.argv[1:] if argv is None else argv)))
         return
+    if o.starter:
+        # before anything that can fail: without a receiver, the other icon is the way on
+        note = make_icons(icons.first)
+        if note:
+            print(note, flush=True)
     if not o.teams and not o.simulate and os.path.exists(TEAMS):
         o.teams = TEAMS
     try:
@@ -143,7 +148,8 @@ def main(argv=None):
             if source is None:
                 program = program or find_program(o.rtl_tcp)
                 if program is None:
-                    sys.exit(GET_IT.get(sys.platform, GET_IT["linux"]) + "\nTo try the monitor without a receiver: linkmonitor --simulate")
+                    without = "start the icon named %s simulation" % icons.NAME if o.starter else "linkmonitor --simulate"
+                    sys.exit(GET_IT.get(sys.platform, GET_IT["linux"]) + "\n\nTo try the monitor without a receiver: " + without)
                 listening[i] = band, Program(program, device)
                 device += 1
     if len({band for band, _ in listening}) < len(listening):
@@ -218,12 +224,8 @@ def welcome(o, book):
     if o.share:
         print("From other devices on this network: http://%s:%d/" % (address(), o.port))
     if not o.simulate:
-        print("Team names come from %s" % o.teams if o.teams else "There is no team list, so no link will show a team's name. Save yours as %s" % TEAMS)
+        print("Team names come from %s" % o.teams if o.teams else "There is no team list, so no link will show a team's name. Save yours as\n%s" % TEAMS)
     print("Logs are kept in %s" % book.folder if book else "Nothing is being saved.")
-    if o.starter:
-        note = make_icons(icons.first)
-        if note:
-            print(note)
     print("To stop, close this window." if o.starter else "Press Ctrl+C to stop.", flush=True)
     if not o.no_browser:
         webbrowser.open(page)

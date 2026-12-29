@@ -7,7 +7,6 @@ the window. It installs uv and leaves icons behind, so it is for a computer that
 import json
 import os
 import shutil
-import signal
 import subprocess
 import sys
 import time
@@ -29,6 +28,15 @@ def page():
         return None
 
 
+def trouble():
+    """What the page says is wrong with the receiver."""
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:8433/live.json", timeout=5) as r:
+            return json.loads(r.read())["changes"][0]["status"]["problem"]
+    except (OSError, IndexError, KeyError):
+        return None
+
+
 def wait(what, ready, seconds):
     began = time.monotonic()
     while time.monotonic() - began < seconds:
@@ -46,7 +54,7 @@ def programs():
         ask = "Get-CimInstance Win32_Process | Where-Object { $_.Name -match '^(python|uv|rtl_tcp)' } | ForEach-Object { $_.CommandLine }"
         out = subprocess.run(["powershell", "-NoProfile", "-Command", ask], capture_output=True, text=True).stdout
         return [x for x in out.splitlines() if "linkmonitor" in x or "spawn_main" in x]
-    return subprocess.run(["pgrep", "-af", "python -m linkmonitor|spawn_main"], capture_output=True, text=True).stdout.splitlines()
+    return subprocess.run(["pgrep", "-af", "python -m linkmonitor|spawn_main|rtl_tcp -a"], capture_output=True, text=True).stdout.splitlines()
 
 
 def last_log():
@@ -90,21 +98,21 @@ def ended(what, by):
 
 def windows():
     with open("first.txt", "w") as said:
-        first = subprocess.Popen([STARTER, "--simulate", "--no-browser"], stdin=subprocess.PIPE, stdout=said, stderr=said,
-                                 creationflags=subprocess.CREATE_NEW_PROCESS_GROUP)
+        # there is no receiver and no rtl_tcp, as on any new computer
+        first = subprocess.Popen([STARTER], stdin=subprocess.PIPE, stdout=said, stderr=said)
         first.stdin.write(b"y\r\n")
         first.stdin.close()
         try:
-            wait("first start lists links", page, 300)
+            first.wait(300)
         finally:
             with open("first.txt", errors="replace") as f:
-                print(f.read()[-3000:], flush=True)
+                text = f.read()
+            print(text[-2500:], flush=True)
+        wait("it says what is missing, and what to do", lambda: "rtl_tcp was not found" in text and "simulation" in text, 1)
         places = subprocess.run(["powershell", "-NoProfile", "-Command", "[Environment]::GetFolderPath('Desktop'); [Environment]::GetFolderPath('Programs')"],
                                 capture_output=True, text=True).stdout.split("\n")[:2]
         found = [os.path.join(p, n) for p in places for n in ("RF link monitor.lnk", "RF link monitor simulation.lnk")]
         wait("four icons", lambda: all(map(os.path.exists, found)) and found, 30)
-        first.send_signal(signal.CTRL_BREAK_EVENT)
-        wait("Ctrl+Break stops it", lambda: page() is None and not programs(), 20)
     for turn in (1, 2):
         os.startfile(found[1])                  # a double-click on the desktop
         wait("start %d from the icon lists links" % turn, page, 60)
@@ -131,23 +139,29 @@ def linux():
         except OSError:
             return b""
 
-    _, terminal = start(STARTER, "--simulate", "--no-browser")
+    _, terminal = start(STARTER, "--no-browser")
     said = [b""]
 
     def listens():
         said[0] += read(terminal)
-        if b"install it now?" in said[0]:
+        if b"[Y/n]" in said[0]:         # for uv, and then for the receiver's software
             print(said[0].decode(errors="replace"))
             said[0] = b""
             os.write(terminal, b"y\n")
-        return page()
+        return trouble()
     try:
-        wait("first start lists links", listens, 300)
+        found = wait("first start, without a receiver, says so on the page", listens, 300)
+        if "No RTL-SDR found" not in found:
+            raise SystemExit("FAIL that is not the trouble")
     finally:
         said[0] += read(terminal)
         print(said[0].decode(errors="replace")[-1200:], flush=True)
     apps = os.path.expanduser("~/.local/share/applications/rf-link-monitor-simulation.desktop")
     wait("an icon", lambda: os.path.exists(apps) and apps, 30)
+    os.close(terminal)
+    wait("closed window: nothing is left running", lambda: page() is None and not programs(), 15)
+    _, terminal = start("/bin/sh", STARTER, "--simulate", "--no-browser")       # what the other icon does
+    wait("the simulation lists links", page, 60)
     time.sleep(3)
     os.close(terminal)
     ended("closed window", time.time())
