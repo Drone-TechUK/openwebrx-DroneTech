@@ -3,5 +3,7 @@ __pycache__/
 .venv/
 build/
 uv.lock
+# notes that the icons have been made
+.icons
 # the real list of teams' radio IDs is private
 teams*.csv

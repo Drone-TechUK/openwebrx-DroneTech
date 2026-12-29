@@ -19,4 +19,4 @@ linkmonitor = "linkmonitor.__main__:main"
 packages = ["linkmonitor"]
 
 [tool.setuptools.package-data]
-linkmonitor = ["example-teams.csv", "page/*"]
+linkmonitor = ["example-teams.csv", "icon.*", "page/*"]

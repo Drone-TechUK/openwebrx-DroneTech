@@ -225,8 +225,9 @@ class Listener:
 
 
 def leave_stopping_to_main():
-    """Ctrl+C reaches every process of the program. Only the main one acts on it, and then stops the others in turn."""
-    for name in ("SIGINT", "SIGBREAK"):
+    """Ctrl+C, or closing the window, reaches every process of the program. Only the main one acts on it, and then stops
+    the others in turn."""
+    for name in ("SIGINT", "SIGBREAK", "SIGHUP"):
         if hasattr(signal, name):
             signal.signal(getattr(signal, name), signal.SIG_IGN)
 

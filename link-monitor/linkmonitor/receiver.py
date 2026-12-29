@@ -93,7 +93,8 @@ def find_program(given=None):
     if given:
         given = os.path.join(given, name) if os.path.isdir(given) else given
         return shutil.which(given)
-    return shutil.which(name) or shutil.which(name, path=os.pathsep.join((os.getcwd(), os.path.dirname(os.path.abspath(sys.argv[0])))))
+    beside = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    return shutil.which(name) or shutil.which(name, path=os.pathsep.join((os.getcwd(), beside)))
 
 
 class Program:
@@ -117,6 +118,9 @@ class Program:
                 [self.path, "-a", "127.0.0.1", "-p", str(port), "-d", str(self.device)],
                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            if sys.platform == "win32":
+                from linkmonitor.windows import tie
+                tie(self.process)
         except OSError as e:
             raise ReceiverError("rtl_tcp could not be started: %s" % e) from e
         threading.Thread(target=self._listen, args=(self.process, self.said), daemon=True).start()

@@ -64,3 +64,25 @@ jobs:
         run: uv run python -m unittest discover -s tests -t . --verbose
       - name: Measure the speed
         run: uv run python -m tests.speed | tee -a "$GITHUB_STEP_SUMMARY"
+
+  # on a machine without uv, as a person would: open the start file, use the icon, close the window
+  first-start:
+    name: First start on ${{ matrix.name }}
+    runs-on: ${{ matrix.machine }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Ubuntu
+            machine: ubuntu-24.04
+          - name: Windows
+            machine: windows-2025
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Start, use the icon, close the window
+        shell: bash
+        working-directory: link-monitor
+        run: $(command -v python3 || command -v python) -u tests/first_start.py

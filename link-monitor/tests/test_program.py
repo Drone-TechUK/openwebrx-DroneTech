@@ -50,8 +50,8 @@ class ProgramTest(TestCase):
             time.sleep(0.5)
         self.fail("This is all there was after %d seconds: %s" % (seconds, {k: (b["status"], b["links"]) for k, b in (bands or {}).items()}))
 
-    def stop(self, program):
-        program.send_signal(signal.CTRL_BREAK_EVENT if WINDOWS else signal.SIGINT)
+    def stop(self, program, how="SIGINT"):
+        program.send_signal(signal.CTRL_BREAK_EVENT if WINDOWS else getattr(signal, how))
         said, _ = program.communicate(timeout=30)
         self.assertEqual(program.returncode, 0, said)
         self.assertNotIn("Traceback", said)
@@ -69,6 +69,22 @@ class ProgramTest(TestCase):
         log, = listing(os.path.join(self.logs, "simulated"))
         self.assertTrue(log["closed"])
         self.assertGreaterEqual(log["links"], 3)
+
+    def test_a_second_start_leads_to_the_first(self):
+        program = self.start("--simulate")
+        self.wait_for(program, lambda b: b)
+        port = self.port
+        again = self.start("--simulate", "--port", str(port))
+        said, _ = again.communicate(timeout=60)
+        self.assertEqual(again.returncode, 0, said)
+        self.assertIn("running already", said)
+        real = self.start("--listen", "433=127.0.0.1:1", "--port", str(port))
+        said, _ = real.communicate(timeout=60)
+        self.assertEqual(real.returncode, 1, said)
+        self.assertIn("with simulated signals. Stop that one first", said)
+        self.port = port
+        # closing the terminal's window stops it as well
+        self.stop(program, "SIGHUP")
 
     def test_it_waits_for_a_receiver_that_is_not_there(self):
         with socket.socket() as s:

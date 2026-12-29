@@ -1,6 +1,7 @@
 """Starts the link monitor: listens to the receivers, and opens the page that shows what they hear."""
 
 import argparse
+import json
 import multiprocessing
 import os
 import re
@@ -8,9 +9,10 @@ import signal
 import socket
 import sys
 import threading
+import urllib.request
 import webbrowser
 
-from linkmonitor import simulated
+from linkmonitor import icons, simulated
 from linkmonitor.live import CENTRES, Station, Store
 from linkmonitor.logs import LogBook, Reviews
 from linkmonitor.receiver import Program, Remote, find_program
@@ -21,10 +23,12 @@ from linkmonitor.teams import ListError, load
 LOGS = os.path.join(os.path.expanduser("~"), "RF link monitor logs")
 
 EXAMPLE = os.path.join(os.path.dirname(__file__), "example-teams.csv")
+# used if it is there and no other list was given
+TEAMS = os.path.join(icons.FOLDER, "teams.csv")
 
 GET_IT = {
-    "win32": "rtl_tcp was not found. Download the Windows release from https://github.com/rtlsdrblog/rtl-sdr-blog/releases, "
-             "unpack it, and give its folder: --rtl-tcp C:\\path\\to\\folder",
+    "win32": "rtl_tcp was not found. Download Release.zip from https://github.com/rtlsdrblog/rtl-sdr-blog/releases, "
+             "and copy rtl_tcp.exe and rtlsdr.dll from its x64 folder into\n" + icons.FOLDER,
     "linux": "rtl_tcp was not found. Install it with: sudo apt install rtl-sdr",
     "darwin": "rtl_tcp was not found. Install it with: brew install librtlsdr",
 }
@@ -39,12 +43,12 @@ def listen_to(text):
 
 
 def options(argv=None):
-    p = argparse.ArgumentParser(prog="linkmonitor", description="Lists the RC and telemetry links on the air. It only receives.")
+    p = argparse.ArgumentParser(prog="linkmonitor", description="Lists the RC and telemetry links on the air. It only receives.", allow_abbrev=False)
     p.add_argument("--simulate", action="store_true", help="use simulated receivers, one for each band")
     p.add_argument("--listen", action="append", type=listen_to, metavar="BAND", default=None,
                    help="the band to listen to, 433 or 868. Give it again for a second receiver. "
                         "BAND=ADDRESS:PORT uses an rtl_tcp that is running already. Usually 433")
-    p.add_argument("--teams", metavar="FILE", help="the list of teams and their radios' IDs, as CSV")
+    p.add_argument("--teams", metavar="FILE", help="the list of teams and their radios' IDs, as CSV. Usually teams.csv beside the README, if it is there")
     p.add_argument("--gain", type=float, default=28.0, metavar="DB", help="receiver gain in dB. Lower it if the page says overloaded. Usually 28")
     p.add_argument("--auto-gain", action="store_true", help="let the receiver set its gain. Signal strengths then mean less")
     p.add_argument("--ppm", type=int, default=0, help="how far off the receiver's crystal is, in parts per million")
@@ -57,6 +61,9 @@ def options(argv=None):
                                                                     "which is 60 to begin with")
     p.add_argument("--no-logs", action="store_true", help="save nothing")
     p.add_argument("--no-browser", action="store_true", help="do not open the page")
+    p.add_argument("--icon", action="store_true", help="put an icon on the desktop that starts the monitor with the other options given here, and stop")
+    # given by the files that people start with a double-click
+    p.add_argument("--starter", action="store_true", help=argparse.SUPPRESS)
     o = p.parse_args(argv)
     if o.keep < 5:
         p.error("--keep must be at least 5 minutes")
@@ -75,8 +82,45 @@ def address():
             return socket.gethostname()
 
 
+def as_icon(argv):
+    """The options for an icon. It starts from another folder, so that paths must be whole."""
+    out = []
+    for word in argv:
+        name, given, value = word.partition("=")
+        if out and out[-1] in ("--teams", "--logs", "--rtl-tcp"):
+            word = os.path.abspath(word)
+        elif given and name in ("--teams", "--logs", "--rtl-tcp"):
+            word = name + "=" + os.path.abspath(value)
+        if word not in ("--icon", "--starter"):
+            out.append(word)
+    return out
+
+
+def make_icons(make, *args):
+    try:
+        made = make(*args)
+    except icons.IconError as e:
+        return "No icon could be made. %s" % e
+    return made and "Next time, start it from its icon on the desktop or among your apps."
+
+
+def running(port):
+    """What the monitor on this port says of itself, or None if there is none."""
+    try:
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open("http://127.0.0.1:%d/live.json" % port, timeout=5) as r:
+            found = json.loads(r.read())
+        return found if "run" in found else None
+    except (OSError, ValueError, TypeError):
+        return None
+
+
 def main(argv=None):
     o = options(argv)
+    if o.icon:
+        print(make_icons(icons.add, as_icon(sys.argv[1:] if argv is None else argv)))
+        return
+    if not o.teams and not o.simulate and os.path.exists(TEAMS):
+        o.teams = TEAMS
     try:
         teams = load(o.teams or EXAMPLE) if o.teams or o.simulate else []
     except (OSError, ListError) as e:
@@ -125,11 +169,23 @@ def main(argv=None):
     try:
         server = Server(("0.0.0.0" if o.share else "127.0.0.1", o.port), store, move, book, reviews)
     except OSError:
-        sys.exit("Port %d is taken. Is the monitor running already? If not, choose another: --port %d" % (o.port, o.port + 1))
-    done = threading.Event()
-    for name in ("SIGINT", "SIGTERM", "SIGBREAK"):      # the last is Ctrl+Break, on Windows
+        other = running(o.port)
+        if other is None:
+            sys.exit("Port %d is taken by another program. Choose another: --port %d" % (o.port, o.port + 1))
+        if other["simulated"] != o.simulate:
+            sys.exit("The monitor is running already, with %s signals. Stop that one first." % ("simulated" if other["simulated"] else "real"))
+        print("The monitor is running already. This is its page: http://localhost:%d/" % o.port)
+        if not o.no_browser:
+            webbrowser.open("http://localhost:%d/" % o.port)
+        return
+    done, saved = threading.Event(), threading.Event()
+    # SIGBREAK is Ctrl+Break on Windows, and SIGHUP comes when the terminal's window is closed
+    for name in ("SIGINT", "SIGTERM", "SIGBREAK", "SIGHUP"):
         if hasattr(signal, name):
             signal.signal(getattr(signal, name), lambda *_: done.set())
+    if sys.platform == "win32":
+        from linkmonitor.windows import before_closing
+        before_closing(done, saved)
     try:
         carry = book.carry() if book else {}
         if book:
@@ -143,11 +199,14 @@ def main(argv=None):
             pass
         server.shutdown()
     finally:
+        if done.is_set() and book:
+            book.save_now()             # first of all, in case there is no time for the rest
         for station in stations:
             station.stop()
         if book:
             book.stop()
             reviews.close()
+        saved.set()
         for pipe, process in helpers:
             pipe.close()
             process.join(3)
@@ -158,10 +217,14 @@ def welcome(o, book):
     print("RF link monitor%s: %s" % (" (simulated signals)" if o.simulate else "", page))
     if o.share:
         print("From other devices on this network: http://%s:%d/" % (address(), o.port))
-    if not o.simulate and not o.teams:
-        print("No team list was given, so no link will show a team's name. Add one with --teams FILE.")
+    if not o.simulate:
+        print("Team names come from %s" % o.teams if o.teams else "There is no team list, so no link will show a team's name. Save yours as %s" % TEAMS)
     print("Logs are kept in %s" % book.folder if book else "Nothing is being saved.")
-    print("Press Ctrl+C to stop.", flush=True)
+    if o.starter:
+        note = make_icons(icons.first)
+        if note:
+            print(note)
+    print("To stop, close this window." if o.starter else "Press Ctrl+C to stop.", flush=True)
     if not o.no_browser:
         webbrowser.open(page)
 
