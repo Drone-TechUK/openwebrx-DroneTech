@@ -328,6 +328,11 @@ class Band {
 
   packet([t, len, khz, width, db, link]) { return { t: t / 1e4, len: len / 1e4, hz: this.rec.centre + khz * 1e3, width: width * 1e3, db, link }; }
 
+  /** Links that one may be, in words. In a day, a radio that nobody registered can come back dozens of times. */
+  oneOf(list) {
+    const names = list.map(n => this.nameOf(n));
+    return names.length < 4 ? names.join(" or ") : `${this.nameOf(Math.max(...list))} or ${list.length - 1} earlier ones`;
+  }
   nameOf(number) { return this.rec.names?.[number] || "Link " + number; }
   get low() { return this.rec.centre - this.rec.span / 2; }
   get shown() { return this.live ? now : Math.min(now, this.t1); }
@@ -749,7 +754,7 @@ function rows(band) {
     const at = firstPacket(mine, t) - 1, lastHeard = at >= 0 ? mine[at].t + mine[at].len : rec.running ? l.last : l.first;
     const id = row.querySelector(".id"), state = row.querySelector(".state");
     const maybe = l.like && l.suspected <= now, back = rec.events.some(e => e.kind === "resumed" && e.link === l.number && e.raised <= now && e.t <= t);
-    state.textContent = (review ? here ? `On the air for ${lasting(Math.max(1, seconds))}` : "" : here ? "On the air" : "Off the air") + (maybe ? `, ${l.sure} ${l.like.map(n => band.nameOf(n)).join(" or ")}` : here && back && !review ? " again, ID matched" : "");
+    state.textContent = (review ? here ? `On the air for ${lasting(Math.max(1, seconds))}` : "" : here ? "On the air" : "Off the air") + (maybe ? `, ${l.sure} ${band.oneOf(l.like)}` : here && back && !review ? " again, ID matched" : "");
     if (review) { row.hidden = !here; if (!here) continue; }
     state.classList.toggle("maybe", !!(here && maybe));
     state.classList.toggle("off", !here);
@@ -802,7 +807,7 @@ function words(e, band) {
   switch (e.kind) {
     case "present": return [`${name} already on the air`, l.kind];
     case "started": return [`New link ${name}`, `${l.kind}, reported ${(e.raised - e.t).toFixed(1)} s after its first packet`];
-    case "suspected": return [`${name} is ${e.sure} ${names(e.like, " or ")}`, REASONS[e.why] || ""];
+    case "suspected": return [`${name} is ${e.sure} ${band.oneOf(e.like)}`, REASONS[e.why] || ""];
     case "resumed": return [`${name} came back`, `${l.kind}, matched by its registered ID ${l.idLabel || `${l.network} · ${l.team}`}` +
       (band.rec.events.some(x => x.kind === "started" && x.link === e.was && Math.abs(x.t - e.t) < 0.5) ? `. First listed as ${band.nameOf(e.was)}` : "")];
     case "stopped": return [`${name} stopped`, "Last packet heard at this time"];
