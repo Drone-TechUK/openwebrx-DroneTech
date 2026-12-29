@@ -1,3 +1,6 @@
+> [!WARNING]
+> **This copy is deprecated.** The monitor has moved to [Drone-TechUK/RC_Link_Monitor](https://github.com/Drone-TechUK/RC_Link_Monitor), where it is developed further. Nothing more will be changed here.
+
 # RF link monitor
 
 Lists the RC and telemetry links on the air, warns when a new one appears, and tells which team it belongs to

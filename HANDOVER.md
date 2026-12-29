@@ -1,3 +1,6 @@
+> [!WARNING]
+> **This copy is deprecated.** The monitor has moved to [Drone-TechUK/RC_Link_Monitor](https://github.com/Drone-TechUK/RC_Link_Monitor), where it is developed further. Nothing more will be changed here.
+
 # RF link monitor — handover for a new session
 
 **Last updated:** 2026-12-29

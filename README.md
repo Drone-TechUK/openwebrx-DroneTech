@@ -1,3 +1,8 @@
+> [!WARNING]
+> **This repository is deprecated.** Drone-Tech UK developed its RF link monitor here, in a fork of OpenWebRX+. The monitor is now a program of its own and has moved to [Drone-TechUK/RC_Link_Monitor](https://github.com/Drone-TechUK/RC_Link_Monitor). Nothing more will be changed here.
+>
+> For OpenWebRX+ itself, use the [original project](https://github.com/luarvique/openwebrx).
+
 OpenWebRX+
 =========
 
