@@ -4,7 +4,7 @@ import csv
 import json
 import os
 
-from owrx.linkmonitor.history import COUNTS_PER_DB
+from linkmonitor.history import COUNTS_PER_DB
 
 
 def describe(link):
@@ -32,14 +32,14 @@ def write(folder, monitor, about, levels):
                     [[n, None if s is None else round(float(s), 1), r] for n, s, r in active]]
                    for t, rise, active in monitor.states],
     })
-    with open(os.path.join(folder, "recording.json"), "w") as f:
+    with open(os.path.join(folder, "recording.json"), "w", encoding="utf-8", newline="\n") as f:
         json.dump(data, f, separators=(",", ":"))
     centre = about["centre"]
     # start (0.1 ms), length (0.1 ms), offset from centre (kHz), width (kHz), strength (dB), link
     packets = [[round(p.start * 1e4), round(p.length * 1e4), round((p.frequency - centre) / 1e3),
                 round(p.width / 1e3), round(float(p.level)), -1 if p.link is None else p.link]
                for p in sorted(monitor.packets, key=lambda p: p.start)]
-    with open(os.path.join(folder, "packets.json"), "w") as f:
+    with open(os.path.join(folder, "packets.json"), "w", encoding="utf-8", newline="\n") as f:
         f.write("[\n" + ",\n".join(json.dumps(p, separators=(",", ":")) for p in packets) + "\n]\n")
     return data
 
@@ -50,7 +50,7 @@ def _db(ratio):
 
 
 def write_csv(path, links, start):
-    with open(path, "w", newline="") as f:
+    with open(path, "w", encoding="utf-8", newline="") as f:
         out = csv.writer(f)
         out.writerow(["link", "type", "first heard (s)", "last heard (s)", "packets", "low (MHz)", "high (MHz)", "network ID", "recording started"])
         for x in links:

@@ -1,6 +1,6 @@
 """Measures how well crowds of radios at 868 MHz are told apart, from raw samples.
 
-    python3 -m test.linkmonitor.crowd868 [first seed] [fields of each mix]
+    python3 -m tests.crowd868 [first seed] [fields of each mix]
 
 ExpressLRS and mLRS share their channels there, so they run into each other a lot.
 """
@@ -11,9 +11,9 @@ from multiprocessing import Pool
 
 import numpy as np
 
-from owrx.linkmonitor import mlrs, sik
-from owrx.linkmonitor.monitor import Monitor
-from owrx.linkmonitor.simulator import ElrsLink, MlrsLink, Scene, SikLink
+from linkmonitor import mlrs, sik
+from linkmonitor.monitor import Monitor
+from linkmonitor.simulator import ElrsLink, MlrsLink, Scene, SikLink
 
 HIGH, VIEW, SECONDS = (865000000, 868000000), (865.3e6, 867.7e6), 8
 # how many of each: ExpressLRS, mLRS, SiK

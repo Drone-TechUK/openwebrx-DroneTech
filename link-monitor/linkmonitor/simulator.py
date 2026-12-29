@@ -13,8 +13,8 @@ Signal strengths, fading and message sizes are assumptions, not measurements.
 
 import numpy as np
 
-from owrx.linkmonitor import elrs as sik_elrs
-from owrx.linkmonitor import mlrs, sik
+from linkmonitor import elrs as sik_elrs
+from linkmonitor import mlrs, sik
 
 class SikLink:
     """A pair of SiK telemetry radios: an aircraft end and a ground end."""

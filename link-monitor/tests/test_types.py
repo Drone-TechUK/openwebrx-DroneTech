@@ -4,15 +4,15 @@ from unittest import TestCase
 
 import numpy as np
 
-from owrx.linkmonitor import mlrs, sik
-from owrx.linkmonitor.links import (
+from linkmonitor import mlrs, sik
+from linkmonitor.links import (
     ELRS_24_MODES, Elrs24Link as Elrs24, ElrsLink as HeardElrs, LinkTracker, LoraLink, MlrsLink as HeardMlrs, UnknownLink, XbeeLink as HeardXbee)
-from owrx.linkmonitor.monitor import RATE_24, SLICE_24
-from owrx.linkmonitor.packets import Packet
-from owrx.linkmonitor.simulator import (
+from linkmonitor.monitor import RATE_24, SLICE_24
+from linkmonitor.packets import Packet
+from linkmonitor.simulator import (
     DataRadio, Elrs24Link, ElrsLink, KeyFob, LoraModule, MlrsLink, SikLink, SteadySignal, WiFi, XbeeLink)
-from test.linkmonitor.accuracy import trial
-from test.linkmonitor.test_monitor import HIGH, LOW, kinds, listen
+from tests.accuracy import trial
+from tests.test_monitor import HIGH, LOW, kinds, listen
 
 TEAMS = [("Osprey", "osprey"), ("Kite", "kite.1"), ("Aquila", (163, 31, 76, 136)), ("Aquila", 103)]
 AQUILA = (163, 31, 76, 136)

@@ -1,6 +1,6 @@
 """Simulated sessions for trying the link monitor without a radio.
 
-    python3 -m owrx.linkmonitor.scenarios OUTPUT_FOLDER [session ...]
+    python3 -m linkmonitor.scenarios OUTPUT_FOLDER [session ...]
 
 Each session covers all three bands, as if every band had its own receiver.
 """
@@ -11,12 +11,12 @@ import sys
 import time
 from multiprocessing import Pool
 
-from owrx.linkmonitor.history import History
-from owrx.linkmonitor.monitor import RATE_24, SLICE_24, Monitor
-from owrx.linkmonitor.recording import write
-from owrx.linkmonitor.simulator import (
+from linkmonitor.history import History
+from linkmonitor.monitor import RATE_24, SLICE_24, Monitor
+from linkmonitor.recording import write
+from linkmonitor.simulator import (
     DataRadio, Elrs24Link, ElrsLink, Hopper, KeyFob, LoraModule, MlrsLink, NoiseBurst, Scene, SikLink, SteadySignal, WiFi, XbeeLink)
-from owrx.linkmonitor.teams import load
+from linkmonitor.teams import load
 
 LOW = (433050000, 434790000)
 HIGH = (865000000, 868000000)
@@ -264,7 +264,7 @@ def main(folder, wanted):
         total = {k: sum((s[k] for s in scores), [] if k == "delays" else 0) for k in scores[0]}
         index.append({"id": session["id"], "title": session["title"], "about": session["about"], "open": session["open"],
                       "seconds": SECONDS, "simulated": True, "parts": parts, "teams": teams, **total})
-    with open(os.path.join(folder, "index.json"), "w") as f:
+    with open(os.path.join(folder, "index.json"), "w", encoding="utf-8", newline="\n") as f:
         json.dump(index, f, indent=1)
 
 

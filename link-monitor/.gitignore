@@ -1,0 +1,7 @@
+__pycache__/
+*.egg-info/
+.venv/
+build/
+uv.lock
+# the real list of teams' radio IDs is private
+teams*.csv

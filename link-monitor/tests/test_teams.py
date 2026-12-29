@@ -6,7 +6,7 @@ import os
 import tempfile
 from unittest import TestCase
 
-from owrx.linkmonitor import teams
+from linkmonitor import teams
 
 AQUILA = 'Aquila,ExpressLRS,"163, 31, 76, 136"\n'
 
@@ -24,7 +24,7 @@ class TeamListTest(TestCase):
         return caught.exception.problems
 
     def test_the_example_list_is_the_one_the_simulation_uses(self):
-        from owrx.linkmonitor.scenarios import AQUILA, HARRIER, TEAMS
+        from linkmonitor.scenarios import AQUILA, HARRIER, TEAMS
 
         self.assertEqual(len(TEAMS), 10)
         self.assertIn(("Team 5 Osprey", "osprey"), TEAMS)

@@ -2,10 +2,10 @@ import json
 import tempfile
 from unittest import TestCase
 
-from owrx.linkmonitor.links import band_code
-from owrx.linkmonitor.recording import write
-from owrx.linkmonitor.simulator import ElrsLink, SikLink
-from test.linkmonitor.test_monitor import HIGH, follow
+from linkmonitor.links import band_code
+from linkmonitor.recording import write
+from linkmonitor.simulator import ElrsLink, SikLink
+from tests.test_monitor import HIGH, follow
 
 UID = (0x12, 0x34, 0x56, 0x78)
 

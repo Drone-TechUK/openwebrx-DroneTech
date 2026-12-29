@@ -19,10 +19,7 @@ setup(
             "htdocs",
         ]
     ),
-    package_data={
-        "htdocs": [f[len("htdocs/") :] for f in glob("htdocs/**/*", recursive=True)],
-        "owrx.linkmonitor": ["example-teams.csv"],
-    },
+    package_data={"htdocs": [f[len("htdocs/") :] for f in glob("htdocs/**/*", recursive=True)]},
     entry_points={"console_scripts": ["openwebrx=owrx.__main__:main"]},
     url="https://www.openwebrx.de/",
     author="Marat Fayzullin",

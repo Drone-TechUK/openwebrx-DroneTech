@@ -7,7 +7,7 @@ thousand (one in a hundred when Wi-Fi is busy), and 18 kHz in frequency. Busy Wi
 also leaves about 30 stray fragments a second. A packet that meets another on a neighbouring channel, or Wi-Fi, is
 cut short or lost. Two on the same channel run together into one long packet.
 
-    python3 -m test.linkmonitor.field24 [trials]
+    python3 -m tests.field24 [trials]
 """
 
 import sys
@@ -16,9 +16,9 @@ from multiprocessing import Pool
 
 import numpy as np
 
-from owrx.linkmonitor.monitor import RATE_24, SLICE_24, Monitor
-from owrx.linkmonitor.packets import Packet
-from owrx.linkmonitor.simulator import ELRS_24, Elrs24Link, WiFi
+from linkmonitor.monitor import RATE_24, SLICE_24, Monitor
+from linkmonitor.packets import Packet
+from linkmonitor.simulator import ELRS_24, Elrs24Link, WiFi
 
 
 def hear(sources, seconds, seed=1, teams=(), centre=SLICE_24, loss=0.05):

@@ -8,7 +8,7 @@ OnELRSBindMSP). So these tests treat the four-byte UID as the whole on-air ident
 import time
 from unittest import TestCase
 
-from owrx.linkmonitor import elrs
+from linkmonitor import elrs
 
 
 # The first channels that ExpressLRS itself gives the ID 163, 31, 76, 136, from its own

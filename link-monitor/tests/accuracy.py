@@ -1,6 +1,6 @@
 """Measures how well the link monitor counts simulated radios, from raw samples.
 
-    python3 -m test.linkmonitor.accuracy RESULT.json [trials] [band ...]
+    python3 -m tests.accuracy RESULT.json [trials] [band ...]
 """
 
 import json
@@ -10,9 +10,9 @@ from multiprocessing import Pool
 
 import numpy as np
 
-from owrx.linkmonitor import sik
-from owrx.linkmonitor.monitor import RATE_24, SLICE_24, Monitor
-from owrx.linkmonitor.simulator import ELRS_24, Elrs24Link, ElrsLink, Scene, SikLink
+from linkmonitor import sik
+from linkmonitor.monitor import RATE_24, SLICE_24, Monitor
+from linkmonitor.simulator import ELRS_24, Elrs24Link, ElrsLink, Scene, SikLink
 
 LOW, HIGH = (433050000, 434790000), (865000000, 868000000)
 BANDS = {"433 MHz telemetry": (433920000, LOW, 10), "865-868 MHz telemetry": (866500000, HIGH, 100)}

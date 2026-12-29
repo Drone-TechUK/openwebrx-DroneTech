@@ -9,8 +9,8 @@ from collections import Counter, defaultdict, deque
 
 import numpy as np
 
-from owrx.linkmonitor import elrs, mlrs, sik
-from owrx.linkmonitor.packets import PacketFinder
+from linkmonitor import elrs, mlrs, sik
+from linkmonitor.packets import PacketFinder
 
 # ExpressLRS EU868: first channel frequency, spacing, channel count (lib/FHSS/FHSS.cpp)
 ELRS_868_BAND = (863275000, 525000, 13)

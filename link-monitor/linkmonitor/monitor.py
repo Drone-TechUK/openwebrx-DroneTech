@@ -2,8 +2,8 @@
 
 import math
 
-from owrx.linkmonitor.links import LinkTracker
-from owrx.linkmonitor.packets import PacketFinder, Spectrum
+from linkmonitor.links import LinkTracker
+from linkmonitor.packets import PacketFinder, Spectrum
 
 
 # What to listen to at 2.4 GHz: 20 MHz centred on the gap between Wi-Fi channels 6 and 11,

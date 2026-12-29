@@ -4,9 +4,9 @@ from unittest import TestCase
 
 import numpy as np
 
-from owrx.linkmonitor.monitor import RATE_24, SLICE_24
-from owrx.linkmonitor.packets import AVERAGE, BINS, PacketFinder, Spectrum
-from owrx.linkmonitor.simulator import Elrs24Link, MlrsLink, Scene, WiFi
+from linkmonitor.monitor import RATE_24, SLICE_24
+from linkmonitor.packets import AVERAGE, BINS, PacketFinder, Spectrum
+from linkmonitor.simulator import Elrs24Link, MlrsLink, Scene, WiFi
 
 
 def plain_power(raw):

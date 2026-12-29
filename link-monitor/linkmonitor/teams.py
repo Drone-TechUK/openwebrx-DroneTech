@@ -1,6 +1,6 @@
 """The list of registered radios: which team each ID belongs to.
 
-    python3 -m owrx.linkmonitor.teams LIST.csv
+    python3 -m linkmonitor.teams LIST.csv
 
 checks a list and shows how the monitor reads it. The list is a spreadsheet saved
 as CSV, one row for each radio, with the columns team, radio and id. Any other
@@ -26,7 +26,7 @@ import io
 import re
 import sys
 
-from owrx.linkmonitor import elrs, mlrs, sik
+from linkmonitor import elrs, mlrs, sik
 
 COLUMNS = ("team", "radio", "id")
 PLAN = ("lowest", "highest", "channels")
@@ -213,6 +213,6 @@ def main(path):
 
 if __name__ == "__main__":
     if len(sys.argv) != 2:
-        print("Usage: python3 -m owrx.linkmonitor.teams LIST.csv")
+        print("Usage: python3 -m linkmonitor.teams LIST.csv")
         sys.exit(2)
     sys.exit(main(sys.argv[1]))

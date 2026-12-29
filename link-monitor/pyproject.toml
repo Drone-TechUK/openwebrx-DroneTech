@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "linkmonitor"
+version = "0.1.0"
+description = "Lists the RC and telemetry links on the air, from an RTL-SDR. It only receives."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "AGPL-3.0-only" }
+# older ones work, but take up to twice the time
+dependencies = ["numpy>=2"]
+
+[project.scripts]
+linkmonitor = "linkmonitor.__main__:main"
+
+[tool.setuptools]
+packages = ["linkmonitor"]
+
+[tool.setuptools.package-data]
+linkmonitor = ["example-teams.csv", "page/*"]

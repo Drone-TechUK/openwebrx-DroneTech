@@ -4,12 +4,12 @@ from unittest import TestCase
 
 import numpy as np
 
-from owrx.linkmonitor import elrs
-from owrx.linkmonitor.links import ELRS_24_MODES, Elrs24Link as Heard
-from owrx.linkmonitor.monitor import RATE_24, SLICE_24, Monitor
-from owrx.linkmonitor.packets import Packet, PacketFinder, Spectrum
-from owrx.linkmonitor.simulator import ELRS_24, Elrs24Link, Hopper, Scene, WiFi
-from test.linkmonitor.field24 import hear
+from linkmonitor import elrs
+from linkmonitor.links import ELRS_24_MODES, Elrs24Link as Heard
+from linkmonitor.monitor import RATE_24, SLICE_24, Monitor
+from linkmonitor.packets import Packet, PacketFinder, Spectrum
+from linkmonitor.simulator import ELRS_24, Elrs24Link, Hopper, Scene, WiFi
+from tests.field24 import hear
 
 AQUILA, KESTREL, FALCON = (0xA3, 0x1F, 0x4C, 0x88), (0x5C, 0xB2, 0x19, 0x40), (0x22, 0x9D, 0xE1, 0x05)
 STRANGER = (0x99, 0x44, 0xC1, 0x7B)
@@ -170,7 +170,7 @@ class ReturnTest(TestCase):
 
 class RandomFieldsTest(TestCase):
     def test_counts_and_names_hold_with_wifi_about(self):
-        from test.linkmonitor.field24 import trial
+        from tests.field24 import trial
         for seed in range(12):
             count, _, listed, named, wrong, _, clashes = trial((4, 0.1, 500 + seed))
             self.assertEqual((listed, named, wrong, clashes), (4, 3, 0, 0), seed)
