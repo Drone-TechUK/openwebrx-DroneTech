@@ -9,11 +9,13 @@ AVERAGE = 2
 class Spectrum:
     """Turns raw samples into power per frequency bin, relative to the noise."""
 
+    PIECE = 32          # rows worked on at once: few enough to stay in the processor's cache, which is far quicker
+
     def __init__(self, rate):
         self.rate = rate
         self.step = BINS * AVERAGE / rate
         self.rest = np.zeros(0, np.uint8)
-        self.window = np.hanning(BINS).astype(np.float32)
+        self.window = np.repeat(np.hanning(BINS).astype(np.float32), 2)     # for I and Q
         self.floor = None
         self.recent = []
         self.rise = 1.0
@@ -26,21 +28,46 @@ class Spectrum:
         self.rest = raw[rows * size:].copy()
         if not rows:
             return np.zeros((0, BINS), np.float32), self.rise
-        x = raw[:rows * size].astype(np.float32) - 127.5
-        x = (x[0::2] + 1j * x[1::2]).reshape(-1, BINS)
-        power = np.abs(np.fft.fft(x * self.window, axis=1)) ** 2
-        power = np.fft.fftshift(power, axes=1).reshape(rows, AVERAGE, BINS).mean(axis=1)
+        raw = raw[:rows * size].reshape(rows, size)
+        power = np.empty((rows, BINS), np.float32)
+        for first in range(0, rows, self.PIECE):
+            power[first:first + self.PIECE] = self._power(raw[first:first + self.PIECE])
         # the dongle always shows a spike at the centre: fill it from both sides
         middle = BINS // 2
         for i in (-1, 0, 1):
             power[:, middle + i] = (power[:, middle - 3] + power[:, middle + 3]) / 2
         self._track_floor(power)
-        return (power / self.floor).astype(np.float32), self.rise
+        power /= self.floor
+        return power, self.rise
+
+    def _power(self, raw):
+        """The mean power in each bin, from the lowest frequency up, of `AVERAGE` spectra for each row."""
+        x = raw.reshape(-1, 2 * BINS).astype(np.float32)
+        x -= 127.5
+        x *= self.window
+        x = np.fft.fft(x.view(np.complex64), axis=1).astype(np.complex64, copy=False).view(np.float32)
+        x *= x
+        power = (x[:, 0::2] + x[:, 1::2]).reshape(len(raw), AVERAGE, BINS).sum(axis=1)
+        power /= AVERAGE
+        half = BINS // 2
+        return np.concatenate((power[:, half:], power[:, :half]), axis=1)
+
+    @staticmethod
+    def _quarter(power):
+        """The same as np.percentile(power, 25, axis=0), several times as fast."""
+        if len(power) < 5:
+            return np.percentile(power, 25, axis=0)
+        whole, part = divmod(0.25 * (len(power) - 1), 1)
+        k = int(whole)
+        ordered = power.T.copy()        # along the memory, not across it
+        ordered.partition(k, axis=1)
+        low = ordered[:, k]
+        return low + (ordered[:, k + 1:].min(axis=1) - low) * np.float32(part)
 
     def _track_floor(self, power):
         # A quarter of the way up from the quietest reading is almost always noise.
         # For two averaged spectra that point sits at 0.4805 of the mean.
-        quiet = np.percentile(power, 25, axis=0) / 0.4805
+        quiet = self._quarter(power) / 0.4805
         if self.floor is None:
             self.floor = self._smooth(self._level(quiet))
         self.rise = max(1.0, float(np.percentile(quiet / self.floor, 25)))
