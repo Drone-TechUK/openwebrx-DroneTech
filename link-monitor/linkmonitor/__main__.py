@@ -107,8 +107,9 @@ def main(argv=None):
     except OSError:
         sys.exit("Port %d is taken. Is the monitor running already? If not, choose another: --port %d" % (o.port, o.port + 1))
     done = threading.Event()
-    for name in ("SIGINT", "SIGTERM"):
-        signal.signal(getattr(signal, name), lambda *_: done.set())
+    for name in ("SIGINT", "SIGTERM", "SIGBREAK"):      # the last is Ctrl+Break, on Windows
+        if hasattr(signal, name):
+            signal.signal(getattr(signal, name), lambda *_: done.set())
     try:
         for band, source in listening:
             stations.append(Station(store, source, band, teams, None if o.auto_gain else o.gain, o.ppm))

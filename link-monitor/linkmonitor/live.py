@@ -211,9 +211,16 @@ class Listener:
             self.pipe.send((changes, follower.rows()))
 
 
+def leave_stopping_to_main():
+    """Ctrl+C reaches every process of the program. Only the main one acts on it, and then stops the others in turn."""
+    for name in ("SIGINT", "SIGBREAK"):
+        if hasattr(signal, name):
+            signal.signal(getattr(signal, name), signal.SIG_IGN)
+
+
 def listen(pipe, source, *args):
     """The whole life of a listening process."""
-    signal.signal(signal.SIGINT, signal.SIG_IGN)        # Ctrl+C is for the main program, which then hangs up
+    leave_stopping_to_main()
     try:
         Listener(pipe, source, *args).run()
     except (EOFError, BrokenPipeError, ConnectionResetError):

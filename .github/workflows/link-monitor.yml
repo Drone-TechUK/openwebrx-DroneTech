@@ -1,0 +1,65 @@
+# Tests the link monitor on real Windows, Ubuntu and ARM machines, and measures how fast it is on each.
+# The results, with the speeds, are under Actions on GitHub.
+name: Link monitor
+
+on:
+  push:
+    paths:
+      - "link-monitor/**"
+      - ".github/workflows/link-monitor.yml"
+
+# it only reads the code
+permissions:
+  contents: read
+
+concurrency:
+  group: link-monitor-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.machine }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Ubuntu
+            machine: ubuntu-24.04
+            python: "3.13"
+            numpy: highest
+          - name: Ubuntu, oldest Python and numpy
+            machine: ubuntu-24.04
+            python: "3.10"
+            numpy: lowest-direct
+          # the same kind of processor as a Raspberry Pi, but a faster one
+          - name: ARM
+            machine: ubuntu-24.04-arm
+            python: "3.13"
+            numpy: highest
+          - name: Windows
+            machine: windows-2025
+            python: "3.13"
+            numpy: highest
+    defaults:
+      run:
+        shell: bash
+        working-directory: link-monitor
+    env:
+      UV_PYTHON: ${{ matrix.python }}
+      UV_RESOLUTION: ${{ matrix.numpy }}
+      PYTHONUNBUFFERED: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+      - name: Install
+        run: uv sync
+      - name: Test
+        run: uv run python -m unittest discover -s tests -t . --verbose
+      - name: Measure the speed
+        run: uv run python -m tests.speed | tee -a "$GITHUB_STEP_SUMMARY"

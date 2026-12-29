@@ -5,13 +5,13 @@
 So everything after the receiver itself can be tried without one.
 """
 
-import signal
 import socket
 import struct
 import sys
 import threading
 import time
 
+from linkmonitor.live import leave_stopping_to_main
 from linkmonitor.scenarios import SCENARIOS, SECONDS
 from linkmonitor.simulator import Scene
 
@@ -92,7 +92,7 @@ def listen(port=0):
 
 def run(pipe, session=SESSION):
     """In a process of its own: say which port it took, then serve until the other end of the pipe is gone."""
-    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    leave_stopping_to_main()
     listener = listen()
     pipe.send(listener.getsockname()[1])
     threading.Thread(target=serve, args=(listener, session), daemon=True).start()
