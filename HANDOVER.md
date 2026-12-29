@@ -181,8 +181,13 @@ on made-up signals (fixed, hopping, never stopping), not on models of the radios
 - **Measured, on simulated signals only:** 20 random 2.4 GHz fields with two mLRS radios, one
   ExpressLRS link and, in half of them, Wi-Fi: both mLRS radios listed in 18, the registered one named in 17, no
   wrong names, no false rows. The three not named had one or two channels in view. Two SiK pairs on one ID: warned in 36 of 40, and in none of 72
-  fields where every ID differed. The usual figures for SiK and ExpressLRS are in `accuracy.json`; those from before
-  2026-12-28 were on the wrong SiK model.
+  fields where every ID differed. `accuracy.py`, 20 tries each: SiK counted right every time up to four radios on both
+  bands; with six, 95% at 433 MHz and 80% at 868; with ten, 50% and 30%, nearly always too few. No wrong IDs and no false
+  shared-ID warnings in 480 fields. SiK figures from before 2026-12-28 were on the wrong model.
+- **Compare detectors on the same samples only.** A changed simulator gives other samples for the same seed. On the
+  same ones, this detector and the one before it (`3c2fc7e`) are level at 2.4 GHz: 23 of 24 fields right each with
+  six ExpressLRS links, 14 and 13 of 16 with eight.
+- **Known gap:** at 868 MHz, two mLRS radios beside an ExpressLRS link were not listed at all, not even as unknown.
 - **Two mistakes to avoid.** `one_pair` decides between a pair heard twice and two pairs on one ID, and
   loosening it hides real clashes: run `shared_ids.py` after any change. And two links that send at once on
   neighbouring channels look like one XBee packet, so `_look` leaves out what a known link was due to send.
