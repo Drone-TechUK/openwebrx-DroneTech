@@ -192,7 +192,7 @@ of one core for each second of signal, all on the cloud machine, so these compar
   driver app speaks, and load `libhackrf` directly.
 - **Android:** numpy 2.6 has official builds for Android and for browsers. Two ways are open: an app with Python inside
   and the `rtl_tcp_andro` driver, or Chrome with WebUSB. A phone can also just show the page from another computer.
-- **Not tried:** a real Windows computer, Pi or phone, and any receiver, driver or USB port.
+- **Not tried:** a Pi or a phone, a Windows computer other than GitHub's, and any receiver, driver or USB port.
 
 ### Radio types (2026-12-28)
 
