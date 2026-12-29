@@ -19,26 +19,36 @@ def describe(link):
     }
 
 
+def event(e):
+    return {k: (round(float(v), 3) if k in ("t", "raised") else v) for k, v in e.items()}
+
+
+def state(entry):
+    """Time, noise rise (dB), and [link, strength (dB), packets a second] for each link on the air."""
+    t, rise, active = entry
+    return [round(t, 2), round(float(_db(rise)), 1), [[n, None if s is None else round(float(s), 1), r] for n, s, r in active]]
+
+
+def packet(p, centre):
+    """Start (0.1 ms), length (0.1 ms), offset from centre (kHz), width (kHz), strength (dB), link."""
+    return [round(p.start * 1e4), round(p.length * 1e4), round((p.frequency - centre) / 1e3),
+            round(p.width / 1e3), round(float(p.level)), -1 if p.link is None else p.link]
+
+
 def write(folder, monitor, about, levels):
     links = [describe(x) for x in monitor.tracker.links]
-    events = [{k: (round(float(v), 3) if k in ("t", "raised") else v) for k, v in e.items()} for e in monitor.events]
+    events = [event(e) for e in monitor.events]
     data = dict(about)
     data.update({
         "countsPerDb": COUNTS_PER_DB, "levels": levels, "links": links, "events": events,
         # numbers stand for links in this file, and these are the names people see
         "names": monitor.tracker.names,
-        # one row each quarter second: time, noise rise (dB), [link, strength (dB), packets a second]
-        "states": [[round(t, 2), round(float(_db(rise)), 1),
-                    [[n, None if s is None else round(float(s), 1), r] for n, s, r in active]]
-                   for t, rise, active in monitor.states],
+        # one row each quarter second
+        "states": [state(x) for x in monitor.states],
     })
     with open(os.path.join(folder, "recording.json"), "w", encoding="utf-8", newline="\n") as f:
         json.dump(data, f, separators=(",", ":"))
-    centre = about["centre"]
-    # start (0.1 ms), length (0.1 ms), offset from centre (kHz), width (kHz), strength (dB), link
-    packets = [[round(p.start * 1e4), round(p.length * 1e4), round((p.frequency - centre) / 1e3),
-                round(p.width / 1e3), round(float(p.level)), -1 if p.link is None else p.link]
-               for p in sorted(monitor.packets, key=lambda p: p.start)]
+    packets = [packet(p, about["centre"]) for p in sorted(monitor.packets, key=lambda p: p.start)]
     with open(os.path.join(folder, "packets.json"), "w", encoding="utf-8", newline="\n") as f:
         f.write("[\n" + ",\n".join(json.dumps(p, separators=(",", ":")) for p in packets) + "\n]\n")
     return data

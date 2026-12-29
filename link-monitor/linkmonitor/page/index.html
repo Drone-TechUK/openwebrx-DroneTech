@@ -11,6 +11,7 @@
   <h1>RF link monitor</h1>
   <p class="count"><b id="count">0</b> <span id="countText">links on the air</span></p>
   <p class="clock"><b id="clock">--:--:--</b> <span>UTC</span></p>
+  <p id="source" role="status" hidden></p>
   <div class="tools">
     <button id="play" type="button" class="solid">Pause</button>
     <select id="speed" aria-label="Speed"><option value="1">1×</option><option value="4">4×</option><option value="12">12×</option></select>
@@ -76,6 +77,7 @@
     <div class="head">
       <h2><label><input class="use" type="checkbox" checked><span class="name"></span></label></h2>
       <p class="facts"><span class="range"></span><span class="onair"></span><span class="noise"></span></p>
+      <button class="move" type="button" hidden>Listen here</button>
       <div class="view">
         <span class="group"><button class="out" type="button">−</button><output class="span"></output><button class="in" type="button">+</button></span>
         <button class="whole" type="button">Whole session</button>
@@ -86,7 +88,7 @@
     <div class="plot">
       <canvas class="fall" tabindex="0"></canvas>
       <canvas class="spectrum"></canvas>
-      <p class="empty" hidden>No receiver on this band</p>
+      <p class="empty" hidden><span></span></p>
       <div class="tip" hidden></div>
     </div>
     <div class="axis"><canvas class="times" aria-hidden="true"></canvas><p class="key"><i class="now"></i>now <i class="mean"></i>avg <i class="peak"></i>peak</p></div>

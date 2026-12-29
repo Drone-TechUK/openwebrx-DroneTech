@@ -1642,6 +1642,7 @@ class LinkTracker:
         # IDs heard from two links at once, or registered by two teams
         self.shared = {uid for uid, names in owners.items() if len(names) > 1}
         self.links, self.pool, self.events = [], [], []
+        self.settled = self.SETTLING    # links found before this were already on the air
         self.number = 0
         # names count from 1 for each protocol; `names` also keeps those of links that have since been joined
         self.band, self.counts, self.names = band_code((low + high) / 2), Counter(), {}
@@ -1656,13 +1657,14 @@ class LinkTracker:
     def feed(self, packets, now, rise_db=0.0, steady=()):
         for frequency, width, level in steady:
             self._goes_on(frequency, width, level, now)
+        active = [x for x in self.links if x.active]        # over a day there may be many more that are not
         for p in sorted(packets, key=lambda p: p.start):
             if p.frequency - p.width / 2 < self.low or p.frequency + p.width / 2 > self.high:
                 p.link = 0      # only partly in view
                 continue
             # the link that expected it comes first, and unknown types come last
-            order = sorted(self.links, key=lambda x: isinstance(x, UnlistedLink) or -(
-                x.active and isinstance(x, HopLink) and self._fits(x, p) and x.expects(p)))
+            order = sorted(active, key=lambda x: isinstance(x, UnlistedLink) or -(
+                isinstance(x, HopLink) and self._fits(x, p) and x.expects(p)))
             for link in order:
                 if link.active and self._fits(link, p) and link.matches(p):
                     link.take(p)
@@ -1691,6 +1693,21 @@ class LinkTracker:
         expired = [p for p in self.pool if p.start < now - self.KEEP]
         self.pool = [p for p in self.pool if p.start >= now - self.KEEP]
         self._briefly(expired, now)
+        events, self.events = self.events, []
+        return events
+
+    def interrupt(self, now, seconds):
+        """The receiver missed some seconds, up to `now`, so no link can be followed across them.
+
+        Those that are still there are found again. That is no news, so it raises no alert.
+        """
+        for link in self.links:
+            if link.active:
+                link.stop()
+        self.pool = []
+        if seconds < now:       # there was something before it
+            self.events.append({"kind": "gap", "t": now - seconds, "raised": now, "link": None, "seconds": seconds})
+        self.settled = now + self.SETTLING
         events, self.events = self.events, []
         return events
 
@@ -1815,7 +1832,7 @@ class LinkTracker:
                 self.number += 1
                 self.counts[link.CODE] += 1
                 link.name = self.names[self.number] = "%s-%s-%d" % (self.band, link.CODE, self.counts[link.CODE])
-                kind = "present" if now < self.SETTLING else "started"
+                kind = "present" if now < self.settled else "started"
             began = min(p.start for p in mine)
             for p in mine:
                 if isinstance(link, MlrsLink) and any(x.number == p.link for x in alike):

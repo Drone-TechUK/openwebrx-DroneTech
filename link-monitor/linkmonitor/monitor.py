@@ -12,12 +12,13 @@ SLICE_24, RATE_24 = 2448900000, 20000000
 
 
 class Monitor:
-    def __init__(self, centre, rate=2400000, history=None, network_ids=True, teams=()):
+    def __init__(self, centre, rate=2400000, history=None, network_ids=True, teams=(), keep=None):
+        """`keep` is how many seconds of packets and states to hold on to. Without it, they all are."""
         self.spectrum = Spectrum(rate)
         self.finder = PacketFinder(rate, centre)
         self.tracker = LinkTracker(centre - rate * 0.47, centre + rate * 0.47, network_ids, teams)
-        self.history = history
-        self.packets = []
+        self.history, self.keep, self.pruned = history, keep, 0.0
+        self.packets, self.latest = [], []      # all of them, and those of the last block
         self.events = []
         self.states = []
         self.now = 0.0
@@ -34,6 +35,7 @@ class Monitor:
         self.now += seconds
         events = self.tracker.feed(packets, self.now, 10 * math.log10(rise), steady)
         self.packets += packets
+        self.latest = packets
         self.events += events
         for e in events:
             if "was" in e:
@@ -43,7 +45,34 @@ class Monitor:
         self.states.append((self.now, rise, [
             (x.number, x.strength(self.now), x.rate(self.now)) for x in self.tracker.links if x.active
         ]))
+        self._prune()
         return events
+
+    def skip(self, seconds):
+        """The receiver missed this much. The clock and the waterfall move on, and no link is followed across it."""
+        if seconds <= 0:
+            return []
+        rows = round(seconds / self.spectrum.step)
+        # whatever comes next may be at another gain
+        self.spectrum.restart()
+        self.finder.skip(rows)
+        if self.history is not None:
+            self.history.skip(rows)
+        self.now += rows * self.spectrum.step
+        events = self.tracker.interrupt(self.now, rows * self.spectrum.step)
+        self.events += events
+        self.states.append((self.now, 1.0, []))
+        self.latest = []
+        return events
+
+    def _prune(self):
+        """Forget what is older than `keep`, now and then."""
+        if self.keep is None or self.now < self.pruned + self.keep / 4:
+            return
+        self.pruned, since = self.now, self.now - self.keep
+        self.packets = [p for p in self.packets if p.end > since]
+        self.states = [x for x in self.states if x[0] > since]
+        self.events = [e for e in self.events if e["raised"] > since]
 
     def _renumber(self, was, number, since):
         """A link that came back was first listed as a new one: give its packets the old number."""

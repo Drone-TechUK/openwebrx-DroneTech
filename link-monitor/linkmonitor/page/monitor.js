@@ -24,6 +24,11 @@ const REASONS = {
 let bands = [], sessions = [], session = null, accuracy = [], marks = [];
 // one clock for the session; each band keeps its own view of it
 let now = 0, length = 0, begins = 0, playing = true, speed = 1, colour = true, focus = null;
+// `from` is the earliest moment there is anything to show for: a running monitor forgets what is old
+let from = 0;
+// what is known of a running monitor, or null if this plays recorded sessions
+let feed = null;
+const DELAY = 0.8;      // seconds the picture runs behind, so that it can move evenly
 let listed = -1, loading = 0, sound = null, notify = true, theme = {}, last = 0;
 
 const make = (tag, props = {}, ...kids) => {
@@ -47,6 +52,7 @@ const firstPacket = (list, t) => { let a = 0, b = list.length; while (a < b) { c
 // a remembered choice is a convenience: the page works the same without it
 const recall = (key, other) => { try { return localStorage.getItem("rf-monitor:" + key) ?? other; } catch (e) { return other; } };
 const remember = (key, value) => { try { localStorage.setItem("rf-monitor:" + key, value); } catch (e) { /* not kept */ } };
+const over = () => !feed && now >= length;
 const redraw = () => { for (const b of bands) b.dirty = true; };
 
 // ---- colours: every waterfall value has a ready-made pixel ----
@@ -113,7 +119,7 @@ class Band {
     this.rec = null; this.packets = []; this.byLink = {};
     this.t0 = 0; this.t1 = 20; this.live = true;
     this.dirty = true; this.drawn = this.slow = 0;
-    this.tiles.clear(); this.mini.width = 1;
+    this.tiles.clear(); this.mini.width = 1; this.numbers = new Map(); this.status = {}; this.built = 0;
     this.$("tip").hidden = true;
   }
 
@@ -131,11 +137,20 @@ class Band {
     fold.setAttribute("aria-expanded", String(!folded));
     fold.setAttribute("aria-label", `${folded ? "Expand" : "Collapse"} ${this.name}`);
     fold.title = folded ? "Expand" : "Collapse";
-    this.$("empty").hidden = !this.rec?.blank;
+    this.vacancy();
     if (this.rec) this.$("range").textContent = active ? `${mhz(this.low, 2)} to ${mhz(this.low + this.rec.span, 2)} MHz` : "Not active";
     if (!active) this.$("onair").textContent = this.$("noise").textContent = "";
     this.dirty = true;
   }
+  /** Why there is nothing to see here, and what can be done about it. */
+  vacancy() {
+    const box = this.$("empty"), why = this.rec?.blank ? "No receiver on this band" : this.status.problem;
+    box.hidden = !why;
+    box.firstChild.textContent = why || "";
+    this.$("move").hidden = !this.active || !this.canMove();
+  }
+  /** True if a receiver can be put on this band, and this page may ask for it. */
+  canMove() { return !!feed && feed.here && feed.choices.includes(this.def.key) && !feed.receivers.includes(this.def.key); }
   use(on) {
     this.active = on; remember("active:" + this.def.key, on ? "on" : "off");
     this.follow(); this.arrange();
@@ -155,12 +170,86 @@ class Band {
     this.buildOverview();
   }
 
+  // ---- a running monitor ----
+  begin(about) {
+    this.rec = { ...about, running: true, levels: about.levels.map(l => ({ ...l, tile: about.tile })), names: {}, states: [], events: [], links: [] };
+    this.arrange();
+  }
+  /** Take in what a running monitor has found since the last time. */
+  apply(c) {
+    const { rec, packets, numbers } = this, byStart = (list, p) => {
+      let i = list.length;
+      while (i && list[i - 1].t > p.t) i--;
+      list.splice(i, 0, p);
+    };
+    for (const [id, t, len, khz, width, db, link] of c.packets || []) {
+      const p = { id, t: t / 1e4, len: len / 1e4, hz: rec.centre + khz * 1e3, width: width * 1e3, db, link };
+      numbers.set(id, p); byStart(packets, p);
+      if (link > 0) byStart(this.byLink[link] ??= [], p);
+    }
+    // a packet's link may only become clear later
+    for (const [id, link] of c.moved || []) {
+      const p = numbers.get(id);
+      if (!p) continue;
+      if (p.link > 0) { const list = this.byLink[p.link], i = list.indexOf(p); if (i >= 0) list.splice(i, 1); }
+      p.link = link;
+      if (link > 0) byStart(this.byLink[link] ??= [], p);
+    }
+    for (const x of c.states || []) {
+      let i = rec.states.length;
+      while (i && rec.states[i - 1][0] > x[0]) i--;
+      if (i && rec.states[i - 1][0] === x[0]) rec.states[i - 1] = x; else rec.states.splice(i, 0, x);
+    }
+    rec.events.push(...c.events || []);
+    Object.assign(rec.names, c.names);
+    for (const n of c.gone || []) {
+      rec.links = rec.links.filter(l => l.number !== n);
+      boxes.get(this)?.querySelector(`[data-link="${n}"]`)?.remove();
+      if (focus?.band === this && focus.number === n) focus = null;
+    }
+    for (const l of c.links || []) {
+      const i = rec.links.findIndex(x => x.number === l.number);
+      if (i < 0) rec.links.push(l); else rec.links[i] = l;
+    }
+    if (c.status) { this.status = c.status; this.vacancy(); }
+    if (packets.length && packets[0].t < from - 20) this.forget();
+  }
+  /** Drop what the monitor itself no longer keeps. */
+  forget() {
+    const drop = list => { const n = firstPacket(list, from - 1); return n ? list.splice(0, n) : []; };
+    for (const p of drop(this.packets)) this.numbers.delete(p.id);
+    for (const list of Object.values(this.byLink)) drop(list);
+    this.rec.states = this.rec.states.filter(x => x[0] >= from - 1);
+    for (const l of this.rec.levels) for (const k of this.tiles.keys()) if (k.startsWith(l.name) && (+k.slice(l.name.length) + 1) * l.tile * l.step < from) this.tiles.delete(k);
+  }
+  /** Rows of a running monitor's waterfall. The newest tile is topped up as it grows. */
+  growing(level, i) {
+    const key = level.name + i, at = performance.now(), newest = Math.floor(feed.clock / level.step / level.tile);
+    if (i < 0 || i > newest) return null;
+    let t = this.tiles.get(key);
+    if (!t) { this.tiles.set(key, t = { data: null, rows: 0, asked: -1e9, busy: false }); this.spare(); }
+    t.used = at;
+    if (!t.busy && t.rows < level.tile && at - t.asked > 250) {
+      t.busy = true; t.asked = at;
+      fetch(`live/${this.def.key}/${level.name}/${i}?from=${t.rows}`).then(r => r.ok ? r.arrayBuffer() : Promise.reject()).then(got => {
+        const rows = new Uint8Array(got);
+        t.data ??= new Uint8Array(level.tile * 256);
+        t.data.set(rows, t.rows * 256);
+        // nothing more can come in an earlier tile
+        t.rows = i < newest && !rows.length ? level.tile : t.rows + rows.length / 256;
+        if (rows.length && !this.live) this.dirty = true;
+      }).catch(() => {}).finally(() => { t.busy = false; });
+    }
+    return t.data;
+  }
+
   nameOf(number) { return this.rec.names?.[number] || "Link " + number; }
   get low() { return this.rec.centre - this.rec.span / 2; }
   get shown() { return this.live ? now : Math.min(now, this.t1); }
 
   // ---- history tiles ----
   tile(level, i) {
+    if (this.rec.running) return this.growing(level, i);
     const name = level.files[i];
     if (!name) return null;
     let t = this.tiles.get(name);
@@ -178,11 +267,13 @@ class Band {
     };
     img.onerror = () => this.tiles.delete(name);
     img.src = BASE + this.rec.id + "/" + name;
-    if (this.tiles.size > 30) {
-      const old = [...this.tiles].filter(([k]) => !k.includes("coarse")).sort((a, b) => a[1].used - b[1].used)[0];
-      if (old) this.tiles.delete(old[0]);
-    }
+    this.spare();
     return null;
+  }
+  spare() {
+    if (this.tiles.size <= 30) return;
+    const old = [...this.tiles].filter(([k]) => !k.includes("coarse")).sort((a, b) => a[1].used - b[1].used)[0];
+    if (old) this.tiles.delete(old[0]);
   }
   level(name) { return this.rec.levels.find(l => l.name === name); }
   /** Strongest reading per bin over rows [a, b), into `out`. False if not loaded yet. */
@@ -210,7 +301,7 @@ class Band {
     const order = rec.blank ? [] : { fine: ["fine", "middle", "coarse"], middle: ["middle", "coarse"], coarse: ["coarse"] }[wanted].map(n => this.level(n));
     for (let x = 0; x < cols; x++) {
       const a = t0 + x * dt, z = a + dt;
-      if (a < 0 || a > now) continue;
+      if (a < from || a > now) continue;
       for (const level of order) {
         const r = Math.floor(a / level.step);
         if (this.strongest(level, r, Math.max(r + 1, Math.floor(Math.min(z, now) / level.step)), column)) {
@@ -259,7 +350,7 @@ class Band {
     const end = Math.min(t1, now), level = this.level(t1 - t0 > 30 ? "coarse" : "middle");
     const peak = new Uint8Array(256), sum = new Float64Array(256), latest = new Uint8Array(256), row = new Uint8Array(256);
     let n = 0;
-    const a = Math.max(0, Math.floor(t0 / level.step)), b = Math.floor(end / level.step), skip = Math.max(1, Math.floor((b - a) / 900));
+    const a = Math.max(0, Math.floor(Math.max(from, t0) / level.step)), b = Math.floor(end / level.step), skip = Math.max(1, Math.floor((b - a) / 900));
     for (let r = a; r < b; r += skip) {
       if (!this.strongest(level, r, r + 1, row)) return;
       n++;
@@ -290,7 +381,7 @@ class Band {
     const digits = span < 0.6 ? 3 : span < 6 ? 1 : 0, room = digits === 3 ? 104 : digits ? 82 : 72;
     const step = TIME_STEPS.find(s => s / span * w > room) || 60;
     c.fillStyle = theme.ink; c.font = "13px system-ui"; c.textBaseline = "middle";
-    for (let t = Math.ceil(Math.max(0, t0) / step) * step; t <= t1 + 1e-9; t += step) {
+    for (let t = Math.ceil(Math.max(from, t0) / step) * step; t <= t1 + 1e-9; t += step) {
       const x = (t - t0) / span * w, s = stamp(t + 1e-7, digits), half = c.measureText(s).width / 2;
       c.fillRect(x, 0, 1, 5);
       if (x - half > 0 && x + half < w) c.fillText(s, x - half, 14);
@@ -299,7 +390,21 @@ class Band {
 
   buildOverview() {
     if (!this.rec || this.rec.blank || !theme.table) return;
-    const data = this.tile(this.level("coarse"), 0);
+    const level = this.level("coarse");
+    let data;
+    if (this.rec.running) {
+      // what is kept lies in several tiles, and one of them is still growing
+      const a = Math.floor(from / level.step), b = Math.max(a + 1, Math.floor(now / level.step));
+      data = new Uint8Array((b - a) * 256);
+      for (let i = Math.floor(a / level.tile); i * level.tile < b; i++) {
+        const part = this.tile(level, i), first = i * level.tile;
+        if (part) data.set(part.subarray(Math.max(0, a - first) * 256, Math.min(level.tile, b - first) * 256), Math.max(0, first - a) * 256);
+      }
+      this.miniSpan = [a * level.step, b * level.step];
+    } else {
+      data = this.tile(level, 0);
+      this.miniSpan = [0, this.rec.seconds];
+    }
     if (!data) return;
     const n = data.length / 256;
     this.mini.width = n; this.mini.height = 64;
@@ -310,16 +415,17 @@ class Band {
       px[(63 - y) * n + r] = theme.table[v];
     }
     c.putImageData(image, 0, 0);
-    this.dirty = true;
+    if (!this.rec.running) this.dirty = true;
   }
   drawOverview() {
-    const [c, w, h] = fit(this.$("overview")), x = t => t / length * w;
+    if (this.rec.running && performance.now() - this.built > 1000) { this.built = performance.now(); this.buildOverview(); }
+    const [c, w, h] = fit(this.$("overview")), x = t => (t - from) / (length - from) * w;
     c.fillStyle = theme.panel; c.fillRect(0, 0, w, h);
     if (this.mini.width > 1) {
-      const done = clamp(now / this.rec.seconds, 0, 1);
-      c.drawImage(this.mini, 0, 0, Math.max(1, this.mini.width * done), 64, 0, 0, x(this.rec.seconds) * done, h);
+      const [a, b] = this.miniSpan, end = clamp(now, a, b);
+      c.drawImage(this.mini, 0, 0, Math.max(1, this.mini.width * (end - a) / (b - a)), 64, x(a), 0, x(end) - x(a), h);
     }
-    for (const e of [...this.rec.events, ...marks]) if (e.raised <= now && ["started", "stopped", "resumed", "noise-up", "shared-id", "mark"].includes(e.kind)) {
+    for (const e of [...this.rec.events, ...marks]) if (e.raised <= now && e.t >= from && ["started", "stopped", "resumed", "noise-up", "shared-id", "mark"].includes(e.kind)) {
       c.fillStyle = theme.ink; c.beginPath();
       c.moveTo(x(e.t) - 5, 0); c.lineTo(x(e.t) + 5, 0); c.lineTo(x(e.t), 8); c.fill();
     }
@@ -331,15 +437,22 @@ class Band {
   facts() {
     const n = this.onAir(this.shown).length, rise = this.stateAt(this.shown)[1], noise = this.$("noise");
     // nothing can be said about a band that nothing receives
-    this.$("onair").textContent = this.rec.blank ? this.folded ? "No receiver on this band" : "" : plural(n, "link") + (this.live || this.folded ? " on the air" : " on the air then");
-    noise.textContent = this.rec.blank ? "" : `noise ${rise >= 1 ? "+" : ""}${Math.round(rise)} dB`;
-    noise.classList.toggle("loud", rise >= 4);
+    this.$("onair").textContent = this.rec.blank || this.status.problem ? this.folded ? this.status.problem || "No receiver on this band" : "" : plural(n, "link") + (this.live || this.folded ? " on the air" : " on the air then");
+    noise.textContent = this.rec.blank || this.status.problem ? "" : this.status.overloaded ? "Overloaded: lower the gain" : `noise ${rise >= 1 ? "+" : ""}${Math.round(rise)} dB`;
+    noise.classList.toggle("loud", rise >= 4 || !!this.status.overloaded);
     this.$("live").disabled = this.live;
     this.$("span").textContent = spanText(this.t1 - this.t0);
   }
 
   // ---- links ----
-  stateAt(t) { const s = this.rec.states; return s[clamp(Math.floor(t / s[0][0]) - 1, 0, s.length - 1)]; }
+  stateAt(t) {
+    const s = this.rec.states;
+    let a = 0, b = s.length;
+    while (a < b) { const m = (a + b) >> 1; s[m][0] <= t + 1e-6 ? a = m + 1 : b = m; }
+    const last = s[Math.max(0, a - 1)];
+    // a running monitor says how things are four times a second. If not, it hears nothing
+    return this.rec.running && (!last || t - last[0] > 1.5) ? [t, 0, []] : last;
+  }
   /** [link, strength, packets a second] for each link on the air. Looking back, a link counts from its first packet. */
   onAir(t) {
     const heard = this.stateAt(t)[2];
@@ -353,15 +466,15 @@ class Band {
   // ---- moving about ----
   follow() { this.live = true; const s = this.t1 - this.t0; this.t1 = now; this.t0 = now - s; this.dirty = true; }
   look(t, span) { this.live = false; this.t0 = t - span / 2; this.t1 = t + span / 2; this.keep(); }
-  whole() { this.live = false; this.t0 = 0; this.t1 = length; this.keep(); }
+  whole() { this.live = false; this.t0 = from; this.t1 = length; this.keep(); }
   keep() {
-    const s = clamp(this.t1 - this.t0, 0.02, length);
-    let a = clamp(this.t0, Math.min(0, now - s), Math.max(now - s * 0.4, 0));
-    if (a + s < 0) a = 0;
+    const s = clamp(this.t1 - this.t0, 0.02, length - from);
+    let a = clamp(this.t0, Math.min(from, now - s), Math.max(now - s * 0.4, from));
+    if (a + s < from) a = from;
     this.t0 = a; this.t1 = a + s; this.dirty = true;
   }
   zoom(k, at) {
-    const s = clamp((this.t1 - this.t0) * k, 0.02, length), anchor = at ?? (this.live ? now : (this.t0 + this.t1) / 2);
+    const s = clamp((this.t1 - this.t0) * k, 0.02, length - from), anchor = at ?? (this.live ? now : (this.t0 + this.t1) / 2);
     const f = (anchor - this.t0) / (this.t1 - this.t0);
     this.t0 = anchor - f * s; this.t1 = this.t0 + s;
     if (this.live) { this.t1 = now; this.t0 = now - s; }
@@ -383,7 +496,7 @@ class Band {
       if (!drag || !fingers.size) return this.hint(e);
       if (drag.gap) {
         if (fingers.size < 2) return;
-        const [a, b] = fingers.values(), s = clamp((drag.t1 - drag.t0) * drag.gap / (Math.abs(a - b) || 1), 0.02, length), f = (drag.mid - drag.t0) / (drag.t1 - drag.t0);
+        const [a, b] = fingers.values(), s = clamp((drag.t1 - drag.t0) * drag.gap / (Math.abs(a - b) || 1), 0.02, length - from), f = (drag.mid - drag.t0) / (drag.t1 - drag.t0);
         this.live = false; this.t0 = drag.mid - f * s; this.t1 = this.t0 + s; this.keep();
       } else if (drag.moved || Math.abs(e.clientX - drag.x) > 5) {
         drag.moved = true; this.live = false; tip.hidden = true;
@@ -408,7 +521,7 @@ class Band {
       }[e.key];
       if (act) { e.preventDefault(); act(); }
     });
-    const jump = e => { const r = over.getBoundingClientRect(); this.look((e.clientX - r.left) / r.width * length, this.t1 - this.t0); };
+    const jump = e => { const r = over.getBoundingClientRect(); this.look(from + (e.clientX - r.left) / r.width * (length - from), this.t1 - this.t0); };
     over.addEventListener("pointerdown", e => { over.setPointerCapture?.(e.pointerId); jump(e); });
     over.addEventListener("pointermove", e => { if (e.buttons) jump(e); });
     this.$("in").onclick = () => this.zoom(0.5);
@@ -417,6 +530,7 @@ class Band {
     this.$("whole").onclick = () => this.whole();
     this.$("use").onchange = e => this.use(e.target.checked);
     this.$("fold").onclick = () => this.fold(!this.folded);
+    this.$("move").onclick = () => { move(this); if (this.folded) this.fold(false); };
   }
 
   /** What is under the pointer: time, frequency, strength and packet. */
@@ -424,7 +538,7 @@ class Band {
     if (!this.rec) return;
     const { t0, t1, rec, packets } = this, r = this.fall.getBoundingClientRect(), tip = this.$("tip");
     const t = t0 + (e.clientX - r.left) / r.width * (t1 - t0), hz = this.low + (1 - (e.clientY - r.top) / r.height) * rec.span;
-    if (t < 0 || t > now) { tip.hidden = true; return; }
+    if (t < from || t > now) { tip.hidden = true; return; }
     const slack = (t1 - t0) / r.width * 3;
     let hit = null;
     for (let i = firstPacket(packets, t - 1); i < packets.length && packets[i].t < t + slack; i++) {
@@ -446,7 +560,7 @@ class Band {
     this.dirty = false;
     this.drawn = at;
     if (!this.folded) { this.drawFall(); this.drawAxis(); this.drawOverview(); }
-    if (at - this.slow > 90 || !playing || now >= length) {
+    if (at - this.slow > 90 || !playing || over()) {
       this.slow = at;
       if (!this.folded) this.drawSpectrum();
       this.facts();
@@ -463,7 +577,7 @@ const boxes = new Map();
 function clearLinks() {
   boxes.clear();
   $("links").replaceChildren(...watched().map(b => {
-    const box = make("section", {}, make("h3", { textContent: b.name }), make("p", { className: "none", textContent: "No links heard yet." }));
+    const box = make("section", {}, make("h3", { textContent: b.name }), make("p", { className: "none", textContent: b.rec.blank && feed ? "No receiver on this band." : "No links heard yet." }));
     boxes.set(b, box);
     return box;
   }));
@@ -511,8 +625,13 @@ function rows(band) {
       group.insertBefore(row, [...group.querySelectorAll(".link")].find(r => +r.dataset.link > l.number) || null);
       box.querySelector(".none").hidden = true;
     }
+    if (rec.running) {
+      const name = row.querySelector("b"), kind = row.querySelector(".kind"), detail = l.detail ? l.detail[0].toUpperCase() + l.detail.slice(1) : "";
+      if (name.textContent !== l.name) name.textContent = l.name;
+      if (kind.textContent !== detail) { kind.textContent = detail; kind.hidden = !detail; }
+    }
     const here = air.find(s => s[0] === l.number), mine = band.byLink[l.number] || [];
-    const at = firstPacket(mine, t) - 1, lastHeard = at >= 0 ? mine[at].t + mine[at].len : l.first;
+    const at = firstPacket(mine, t) - 1, lastHeard = at >= 0 ? mine[at].t + mine[at].len : rec.running ? l.last : l.first;
     const id = row.querySelector(".id"), state = row.querySelector(".state");
     const maybe = l.like && l.suspected <= now, back = rec.events.some(e => e.kind === "resumed" && e.link === l.number && e.raised <= now && e.t <= t);
     state.textContent = (here ? "On the air" : "Off the air") + (maybe ? `, ${l.sure} ${l.like.map(n => band.nameOf(n)).join(" or ")}` : here && back ? " again, ID matched" : "");
@@ -567,6 +686,7 @@ function words(e, band) {
     case "shared-id": return [`${names(e.links, " and ")} share ${typeof e.network === "number" ? "network " : ""}ID ${e.network}`, "Their radios could pick each other up. Give one team a different ID"];
     case "identified": return [`${name} identified`, (l.network ? "Network ID " : l.code === "mLRS" ? "Matched by its " : "ExpressLRS ID ") + e.label];
     case "merged": return e.why === "type" ? [`${name} is ${band.nameOf(e.into)}`, "Enough was heard to tell its type"] : [`${name} was ${band.nameOf(e.into)}`, "The same radio had been counted twice"];
+    case "gap": return [`Nothing received for ${e.seconds < 10 ? e.seconds.toFixed(1) : Math.round(e.seconds)} s`, "Links are listed again as they are heard"];
     case "noise-up": return [`Noise rose by ${e.db} dB`, "Across the whole band"];
     case "noise-down": return ["Noise back to normal", ""];
     case "brief": return [`Short signal at ${mhz(e.frequency)} MHz`, `${e.seconds.toFixed(2)} s, too brief to be a link`];
@@ -583,7 +703,7 @@ function timeline() {
   const seen = happened().sort((a, b) => b.e.t - a.e.t || b.e.raised - a.e.raised);
   if (seen.length === listed) return;
   listed = seen.length;
-  $("events").replaceChildren(...seen.map(x => {
+  $("events").replaceChildren(...seen.slice(0, 500).map(x => {
     const [title, more] = words(x.e, x.band);
     const b = make("button", { type: "button" }, make("time", { textContent: stamp(x.e.t, 3) + (x.band ? " · " + x.band.name : "") }), make("b", { textContent: title }), make("span", { textContent: more }));
     b.onclick = () => show(x);
@@ -689,6 +809,12 @@ addEventListener("keydown", e => { if (e.key === "Escape" && !$("simulationBox")
 
 // ---- the whole session ----
 $("play").onclick = () => {
+  if (feed) {
+    // a running monitor cannot be stopped from here: this only holds the picture still
+    const hold = watched().some(b => b.live);
+    for (const b of watched()) if (hold) b.live = false; else b.follow();
+    return redraw();
+  }
   if (now >= length) {
     now = 0; listed = -1; marks = []; playing = true;
     for (const b of bands) { b.t1 = 0; b.t0 = -20; b.follow(); }
@@ -721,8 +847,8 @@ const inOrder = (a, b) => Object.keys(PROTOCOLS).indexOf(a.code) - Object.keys(P
 const dated = t => new Date(begins).toISOString().slice(0, 10) + " " + stamp(t, 3);
 $("saveLinks").onclick = () => save(`links-${session.id}.csv`, [["link", "band", "type", "first heard (UTC)", "last heard (UTC)", "packets", "lowest channel (MHz)", "highest channel (MHz)", "ID", "may be earlier link"],
   ...watched().flatMap(b => b.rec.links.filter(l => l.found <= now).sort(inOrder).map(l => {
-    const m = (b.byLink[l.number] || []).filter(p => p.t <= now), z = m[m.length - 1], known = l.identified !== null && l.identified <= now;
-    return [l.name, b.name, l.kind, dated(l.first), dated(z ? z.t + z.len : l.last), m.length, mhz(l.low), mhz(l.high), known ? l.idLabel ?? l.network + (l.team ? " · " + l.team : "") : "",
+    const m = (b.byLink[l.number] || []).filter(p => p.t <= now), z = b.rec.running ? null : m[m.length - 1], known = l.identified !== null && l.identified <= now;
+    return [l.name, b.name, l.kind, dated(l.first), dated(z ? z.t + z.len : l.last), b.rec.running ? l.packets : m.length, mhz(l.low), mhz(l.high), known ? l.idLabel ?? l.network + (l.team ? " · " + l.team : "") : "",
       l.like && l.suspected <= now ? `${l.sure} ${l.like.map(n => b.nameOf(n)).join(" or ")}` : ""];
   }))]);
 $("saveEvents").onclick = () => save(`timeline-${session.id}.csv`, [["time (UTC)", "band", "event", "detail", "reported (UTC)"],
@@ -767,7 +893,7 @@ async function open(id) {
   if (turn !== loading) return;
   session = entry;
   for (const b of bands) b.clear();
-  now = entry.open; focus = null; marks = []; listed = -1;
+  now = entry.open; from = 0; focus = null; marks = []; listed = -1;
   length = Math.max(...parts.map(([rec]) => rec.seconds));
   begins = Date.parse(parts[0][0].start);
   for (const [rec, packets] of parts) bands.find(b => b.def.holds(rec.centre)).load(rec, packets);
@@ -779,11 +905,84 @@ async function open(id) {
   $("toasts").replaceChildren(); $("saved").textContent = ""; $("failed").hidden = true;
   clearLinks(); check(); size(); redraw();
 }
+
+// ---- a running monitor ----
+/** Ask a monitor what is new since the last answer. It waits a while if nothing is. */
+async function ask() {
+  const r = await fetch(feed ? `live.json?run=${feed.run}&since=${feed.sequence}` : "live.json");
+  if (!r.ok) throw new Error(r.status);
+  const a = await r.json();
+  if (!a.run) throw new Error("not a monitor");
+  return a;
+}
+function take(a) {
+  const before = feed?.receivers.join(), fresh = !!a.all;
+  feed = { ...(fresh ? { here: ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname) } : feed), ...a, at: performance.now() };
+  if (fresh) {
+    begins = feed.start * 1000;
+    session = { id: "live-" + new Date(begins).toISOString().slice(0, 10), simulated: false, about: "" };
+    now = Math.max(0, feed.clock - DELAY); from = Math.max(0, now - feed.keep); length = Math.max(now, from + 60);
+    focus = null; marks = []; listed = -1; playing = true;
+    for (const b of bands) b.clear();
+  }
+  for (const c of a.changes) {
+    const b = bands.find(x => x.def.key === c.band);
+    if (!b) continue;
+    if (c.about && !b.rec?.running) b.begin(c.about);
+    b.apply(c);
+    // an alert does not wait for the picture
+    if (!fresh && b.active) for (const e of c.events || []) if (ALERTS.includes(e.kind)) raise({ e, band: b });
+  }
+  if (fresh) {
+    for (const b of bands) {
+      if (!b.rec) b.blank();
+      // a band that nothing receives needs no space, unless someone has opened it
+      b.folded = recall("folded:" + b.def.key, b.rec.blank ? "on" : "off") === "on";
+      b.t1 = now; b.t0 = now - 20;
+    }
+    clearLinks(); check(); size(); redraw();
+  }
+  if (fresh || before !== feed.receivers.join()) for (const b of bands) b.arrange();
+}
+async function follow() {
+  document.body.classList.add("running");
+  for (const b of bands) b.$("whole").textContent = `Last ${Math.round(feed.keep / 60)} min`;
+  for (;;) {
+    try {
+      take(await ask());
+      $("source").textContent = feed.simulated ? "Simulated signals" : "";
+      $("source").classList.remove("lost");
+    } catch (e) {
+      $("source").textContent = "The monitor is not running";
+      $("source").classList.add("lost");
+      await new Promise(r => setTimeout(r, 1000));
+    }
+    $("source").hidden = !$("source").textContent;
+  }
+}
+/** Put a receiver on another band. With several, the one that hears the fewest links goes. */
+function move(band) {
+  const busy = feed.receivers.map(key => bands.find(b => b.def.key === key)?.stateAt(now)[2].length ?? 0);
+  fetch("receiver", { method: "POST", body: JSON.stringify({ receiver: busy.indexOf(Math.min(...busy)), band: band.def.key }) }).catch(() => {});
+}
+/** Keep time with the monitor, without jumps. */
+function advance(dt, at) {
+  const goal = feed.clock + (at - feed.at) / 1000 - DELAY;
+  now = Math.abs(goal - now) > 2 ? Math.max(0, goal) : Math.max(now, now + dt + (goal - now - dt) * 0.05);
+  from = Math.max(0, now - feed.keep); length = Math.max(now, from + 60);
+}
 function frame(at) {
   const dt = Math.min(0.25, (at - last) / 1000), on = watched();
   last = at;
   if (session) {
-    if (playing && now < length) {
+    if (feed) {
+      advance(dt, at);
+      for (const b of on) {
+        if (b.live) { const s = b.t1 - b.t0; b.t1 = now; b.t0 = now - s; }
+        else if (b.t0 < from) b.keep();
+        if (at - b.drawn > Math.min(120, (b.t1 - b.t0) * 1000 / b.fall.clientWidth)) b.dirty = true;
+      }
+    } else if (playing && now < length) {
       const before = now;
       now = Math.min(length, now + dt * speed);
       for (const b of on) {
@@ -797,7 +996,7 @@ function frame(at) {
     for (const b of on) if (b.frame(at)) { rows(b); changed = true; }
     if (changed) {
       readout(); timeline();
-      $("play").textContent = now >= length ? "Play again" : playing ? "Pause" : "Play";
+      $("play").textContent = feed ? on.some(b => b.live) ? "Pause" : "Back to live" : now >= length ? "Play again" : playing ? "Pause" : "Play";
     }
   }
   requestAnimationFrame(frame);
@@ -816,6 +1015,7 @@ new MutationObserver(readTheme).observe(document.documentElement, { attributes: 
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change", readTheme);
 readTheme();
 (async () => {
+  try { take(await ask()); return void follow(); } catch (e) { feed = null; }       // no monitor is running: play the recorded sessions
   sessions = await (await fetch(BASE + "index.json")).json();
   try { accuracy = await (await fetch(BASE + "accuracy.json")).json(); } catch (e) { accuracy = []; }
   $("session").replaceChildren(...sessions.map(s => make("option", { value: s.id, textContent: s.title })));

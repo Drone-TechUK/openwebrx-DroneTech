@@ -35,17 +35,13 @@ def write_png(path, pixels):
         f.write(chunk(b"IEND", b""))
 
 
-class History:
-    def __init__(self, folder, step, tile=4096, group=1):
-        """`tile` is the number of rows in each file: small to follow live, large to keep.
+class Waterfall:
+    """Boils spectra down to the rows of each zoom level."""
 
-        `group` rows count as one, for a receiver that is that many times faster.
-        """
-        self.folder, self.step, self.tile, self.group = folder, step * group, tile, group
+    def __init__(self, step, group=1):
+        """`group` rows count as one, for a receiver that is that many times faster."""
+        self.step, self.group = step * group, group
         self.rest = np.zeros((0, BINS), np.float32)
-        self.rows = {name: [] for name, _, _ in LEVELS}
-        self.files = {name: [] for name, _, _ in LEVELS}
-        os.makedirs(folder, exist_ok=True)
 
     def add(self, power):
         power = np.concatenate((self.rest, power)) if len(self.rest) else power
@@ -61,9 +57,31 @@ class History:
         coarse = middle.reshape(-1, LEVELS[2][1] // LEVELS[1][1], BINS).max(axis=1)
         for (name, _, least), block in zip(LEVELS, (fine, middle, coarse)):
             db = 10 * np.log10(np.maximum(block, 1e-3))
-            self.rows[name].append(np.where(db < least, 0, np.clip(np.round(db * COUNTS_PER_DB), 0, 255)).astype(np.uint8))
-            if sum(len(x) for x in self.rows[name]) >= self.tile:
-                self._write(name)
+            self.keep(name, np.where(db < least, 0, np.clip(np.round(db * COUNTS_PER_DB), 0, 255)).astype(np.uint8))
+
+    def keep(self, name, rows):
+        raise NotImplementedError
+
+
+class History(Waterfall):
+    """Writes the waterfall as files."""
+
+    def __init__(self, folder, step, tile=4096, group=1):
+        """`tile` is the number of rows in each file: small to follow live, large to keep."""
+        super().__init__(step, group)
+        self.folder, self.tile = folder, tile
+        self.rows = {name: [] for name, _, _ in LEVELS}
+        self.files = {name: [] for name, _, _ in LEVELS}
+        os.makedirs(folder, exist_ok=True)
+
+    def keep(self, name, rows):
+        self.rows[name].append(rows)
+        if sum(len(x) for x in self.rows[name]) >= self.tile:
+            self._write(name)
+
+    def skip(self, rows):
+        for first in range(0, rows, 4096):
+            self.add(np.zeros((min(4096, rows - first), BINS), np.float32))
 
     def _write(self, name, everything=False):
         rows = np.concatenate(self.rows[name]) if self.rows[name] else np.zeros((0, BINS), np.uint8)

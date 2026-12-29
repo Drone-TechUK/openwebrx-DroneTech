@@ -14,8 +14,12 @@ class Spectrum:
     def __init__(self, rate):
         self.rate = rate
         self.step = BINS * AVERAGE / rate
-        self.rest = np.zeros(0, np.uint8)
         self.window = np.repeat(np.hanning(BINS).astype(np.float32), 2)     # for I and Q
+        self.restart()
+
+    def restart(self):
+        """Forget the noise floor, and any samples left over."""
+        self.rest = np.zeros(0, np.uint8)
         self.floor = None
         self.recent = []
         self.rise = 1.0
@@ -164,6 +168,12 @@ class PacketFinder:
         # the channel at every half bin, or None
         self.at = [next((k for k in range(len(self.edges) - 1) if self.edges[k] <= x / 2 < self.edges[k + 1]), None) for x in range(2 * BINS + 2)]
         self.spells = []        # the share of each spell in which every bin held a signal, and the power there
+
+    def skip(self, rows):
+        """Go on after some rows that were not heard."""
+        self.row += rows
+        self.open = []
+        self.there, self.power, self.rows, self.spells = np.zeros(BINS), np.zeros(BINS), 0, []
 
     def steady(self):
         """Signals that have not stopped for a while, as (frequency, width in Hz, level in dB)."""
