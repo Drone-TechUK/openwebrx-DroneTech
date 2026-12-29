@@ -73,12 +73,15 @@ SCENARIOS = [
     {
         "id": "types", "title": "Every type of radio", "open": 40,
         "about": "One of each type it can tell apart. At 433 MHz: SiK telemetry, a second pair set to a faster speed from 14 "
-                 "seconds, and a LoRa module on one channel from 34. At 868 MHz: SiK, then Team 5\u2019s mLRS radio from 20, which "
-                 "is listed but not named, because the receiver sees only a few of its channels. At 2.4 GHz: Team 3\u2019s "
-                 "ExpressLRS, Team 5\u2019s mLRS from 12, which is named here, and an XBee from 36.",
+                 "seconds, and a LoRa module on one channel from 34. At 868 MHz: SiK, and from 20 two "
+                 "mLRS radios at one speed, sending at the same moments. One is Team 5\u2019s, but neither is named, because the "
+                 "receiver sees only a few of their channels. At 2.4 GHz: Team 3\u2019s ExpressLRS, Team 5\u2019s mLRS from 12, "
+                 "which is named here, and an XBee from 36.",
         "433": lambda: [sik(103, air=18, ground=31, ppm=-3), sik(61, 14, air=20, ground=30, speed=128),
                         LoraModule(433.45e6, 125e3, 9, 40, 0.5, 34, levels=(22, 28))],
-        "868": lambda: [high(231, air=17, ground=31), mlrs("osprey", "868", "19 Hz", 20, ground=28, air=20)],
+        "868": lambda: [high(231, air=17, ground=31), mlrs("osprey", "868", "19 Hz", 20, ground=28, air=20),
+                        # 6 ms later than the other, so that both send at the same moments
+                        mlrs("kestr1", "868", "19 Hz", 20.006, ground=26, air=19)],
         "24": lambda: [rc(AQUILA, 0, ground=29), mlrs("osprey", "2.4", "31 Hz", 12), XbeeLink(20, 40, 36, levels=(20, 25))],
     },
     {
