@@ -129,6 +129,36 @@ The branch has **everything built so far**:
 **"Live" means the code path, not a receiver.** Nothing connects the monitor to a
 radio yet: it has only been fed simulated samples.
 
+### Running on other computers: findings (2026-12-29)
+
+**Nothing here has been decided.** Wanted: Raspberry Pi, Ubuntu laptop, Windows laptop, and Android if possible.
+
+The monitor needs only Python and numpy, and does not use the rest of OpenWebRX+. OpenWebRX+ itself runs on Linux only.
+**Proposal:** a program of its own, with its own small web server, in place of a part of OpenWebRX+. Nothing is lost by
+it so far, because the two have never been connected.
+
+The same 14 recordings (11,000 packets) gave the same packets, links and alerts everywhere they were tried. Seconds
+of one core for each second of signal, all on the cloud machine, so these compare software and not computers:
+
+| Stands for | Python, numpy | Tried how | 2.4 GHz crowd | 868 MHz crowd |
+|---|---|---|---|---|
+| Newest | 3.13, 2.5 | natively | 0.33 | 0.12 |
+| Raspberry Pi OS 13 | 3.13, 2.2 | natively, on x86 | 0.38 | 0.15 |
+| Raspberry Pi OS 12 | 3.11, 1.24 | natively on x86; results also on emulated ARM | 0.71 | 0.29 |
+| Ubuntu 24.04 | 3.12, 1.26 | natively | 0.50 | 0.21 |
+| Ubuntu 22.04 | 3.10, 1.21 | natively | 0.62 | 0.24 |
+| Windows | 3.12, 1.26 | Windows Python under Wine, all 128 tests | 0.72 | 0.24 |
+| Browser (Pyodide) | 3.14, 2.6 | in Node, 3 of the recordings | 0.90 | 0.28 |
+
+- **Bring our own numpy, 2 or later.** Older ones work out the spectrum in double precision, which costs up to twice the time.
+- **Do not pipe samples from `rtl_sdr` or `hackrf_transfer` on Windows.** Neither puts its output in binary mode, so
+  every byte of value 10 gets a 13 before it. With the RTL-SDR that happens only when the receiver is overloaded, and then
+  it invents links: 4 radios became 9 rows. Use `rtl_tcp`, which is the same on every system and is what the Android
+  driver app speaks, and load `libhackrf` directly.
+- **Android:** numpy 2.6 has official builds for Android and for browsers. Two ways are open: an app with Python inside
+  and the `rtl_tcp_andro` driver, or Chrome with WebUSB. A phone can also just show the page from another computer.
+- **Not tried:** a real Windows computer, Pi or phone, and any receiver, driver or USB port.
+
 ### Radio types (2026-12-28)
 
 **SiK was modelled wrongly until now, and a real radio would not have been recognised.** The
