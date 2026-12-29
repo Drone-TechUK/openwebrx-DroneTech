@@ -67,7 +67,7 @@ raw 8-bit I/Q  →  Spectrum (FFT + noise floor)  →  PacketFinder (bursts → 
 | `monitor.py` | `Monitor` ties Spectrum + PacketFinder + LinkTracker together. |
 | `history.py` | Waterfall as greyscale PNG tiles at three zoom levels. |
 | `scenarios.py`, `recording.py`, `publish.py` | Build the simulated viewer sessions and write recordings the page can open. |
-| `test/linkmonitor/` | 113 tests, all passing. `accuracy.py` (raw samples), `field24.py` (many random 2.4 GHz fields, quickly) and `shared_ids.py` are measurement harnesses. |
+| `test/linkmonitor/` | 121 tests, all passing. `accuracy.py` (raw samples), `field24.py` (many random 2.4 GHz fields, quickly), `crowd868.py` and `shared_ids.py` are measurement harnesses. |
 
 ### Frontend (`htdocs/monitor/`)
 
@@ -124,7 +124,7 @@ The branch has **everything built so far**:
 - **2.4 GHz ExpressLRS** is detected, counted and named live by `Elrs24Link`, with
   several links on the air at once. See "The 2.4 GHz detector" below.
 - **Team list from a file** (`teams.py`), used by the simulation. See "Naming teams" below.
-- The whole frontend and 113 passing tests.
+- The whole frontend and 121 passing tests.
 
 **"Live" means the code path, not a receiver.** Nothing connects the monitor to a
 radio yet: it has only been fed simulated samples.
@@ -187,7 +187,20 @@ on made-up signals (fixed, hopping, never stopping), not on models of the radios
 - **Compare detectors on the same samples only.** A changed simulator gives other samples for the same seed. On the
   same ones, this detector and the one before it (`3c2fc7e`) are level at 2.4 GHz: 23 of 24 fields right each with
   six ExpressLRS links, 14 and 13 of 16 with eight.
-- **Known gap:** at 868 MHz, two mLRS radios beside an ExpressLRS link were not listed at all, not even as unknown.
+- **Crowds at 868 MHz.** ExpressLRS and mLRS share one grid there: signals 500 kHz wide, 525 kHz apart. Until
+  2026-12-29, two mLRS radios on one speed setting were often missed, whether or not ExpressLRS was about. Now:
+  - `MlrsLink.form` folds time by the whole round, so a radio shows as a few channels that each come round at their
+    own moment, with a reply after them. Two radios on one beat come apart, by strength if it differs.
+  - `PacketFinder._parts` cuts a wide run at the channel edges. A signal must be centred on a channel to count,
+    or LoRa modules get sliced. A strong signal's skirt never reaches across the next channel: `track.across`.
+  - Two radios that jam each other are heard as one long packet: it starts with one and ends with the other
+    (`MlrsLink.starts`), and both links count it (`share`).
+  - `crowd868.py` measures it. On 72 fields that nobody had looked at, 72 were right in every way against 65 before,
+    and 108 of 108 mLRS radios were listed against 99. On the 72 before those, 70 against 61. The rest had an unknown row too many.
+  - **Still a limit:** two ExpressLRS links of one speed at 868 MHz whose packets start within 0.4 ms count as one, because
+    `ElrsLink` does not look at the channel. A weak mLRS radio with one channel in view can take more than 8 seconds.
+- **`_form` loops until nothing is found,** so anything found must leave the pool or be explained afterwards. A mistake
+  there froze the monitor once, in a test. `MOST` now limits it.
 - **Two mistakes to avoid.** `one_pair` decides between a pair heard twice and two pairs on one ID, and
   loosening it hides real clashes: run `shared_ids.py` after any change. And two links that send at once on
   neighbouring channels look like one XBee packet, so `_look` leaves out what a known link was due to send.
