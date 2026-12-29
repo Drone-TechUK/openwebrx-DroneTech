@@ -91,6 +91,13 @@ uv run python -m linkmonitor.teams teams.csv
 uv run python -m unittest discover -s tests -t .
 ```
 
+After each change GitHub runs them on Windows, Ubuntu and ARM machines, and measures the speed on each. The results are under
+[Actions](https://github.com/Drone-TechUK/openwebrx-dronetech/actions/workflows/link-monitor.yml). To measure your own computer:
+
+```bash
+uv run python -m tests.speed
+```
+
 The only dependency is numpy. `linkmonitor.scenarios` builds the simulated sessions, and `linkmonitor.publish` puts the page beside them.
 
 Licensed under the GNU Affero General Public License, version 3, like the rest of this repository.

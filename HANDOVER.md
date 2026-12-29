@@ -71,10 +71,19 @@ RTL-SDR → rtl_tcp → process for each receiver (live.Listener: Follower → M
 - **One receiver can move** between 433 and 868 MHz from the page. Each band keeps its own monitor meanwhile.
 - **The page** (`page/`) is the same for live and recorded sessions. It asks for `live.json` first, and plays recordings if there is none.
 - **Never read samples from `rtl_sdr` or `hackrf_transfer` through a pipe on Windows:** see "Running on other computers".
-- **Tested** with simulated receivers only: here, on Windows Python under Wine, and the same tests on emulated ARM. The real
-  `rtl_tcp` was started without a receiver. 40 minutes of a busy band used 25 MB and 8% of a core, and stayed there.
-- **Not done:** HackRF input, so 2.4 GHz is not live; keeping a whole day on disk; double-click installers; tests on real
-  Windows and ARM machines through GitHub Actions; **and any real receiver.**
+- **Tested** with simulated receivers only. `.github/workflows/link-monitor.yml` runs all the tests on real Windows, Ubuntu and
+  ARM machines after each push, and `test_program.py` starts and stops the whole program there. The real `rtl_tcp` was
+  started without a receiver. 40 minutes of a busy band used 25 MB and 8% of a core, and stayed there.
+- **Not done:** HackRF input, so 2.4 GHz is not live; keeping a whole day on disk; double-click installers; the page in a
+  browser on Windows; **and any real receiver.**
+- **Speed** (`tests/speed.py`) on GitHub's machines, 2026-12-29, in seconds of one core for each second of signal, without
+  the page. A Pi 5 is likely slower than their ARM machine:
+
+  | On the air | Ubuntu | Windows | ARM |
+  |---|---|---|---|
+  | 433 MHz, 4 SiK radios | 0.08 | 0.11 | 0.08 |
+  | 868 MHz, SiK, ExpressLRS and 2 mLRS | 0.23 | 0.32 | 0.18 |
+  | 2.4 GHz, 7 radios and Wi-Fi | 0.47 | 0.74 | 0.52 |
 
 ### The detector
 
@@ -97,7 +106,7 @@ raw 8-bit I/Q  →  Spectrum (FFT + noise floor)  →  PacketFinder (bursts → 
 | `monitor.py` | `Monitor` ties Spectrum + PacketFinder + LinkTracker together. |
 | `history.py` | The waterfall at three zoom levels: `Waterfall` makes the rows, and `History` writes them as greyscale PNG tiles. |
 | `scenarios.py`, `recording.py`, `publish.py` | Build the simulated viewer sessions and write recordings the page can open. |
-| `tests/` | 148 tests, all passing. `live_page.js` tries the live page in a browser. `accuracy.py` (raw samples), `field24.py` (many random 2.4 GHz fields, quickly), `crowd868.py` and `shared_ids.py` are measurement harnesses. |
+| `tests/` | 150 tests, all passing. `live_page.js` tries the live page in a browser. `accuracy.py` (raw samples), `field24.py` (many random 2.4 GHz fields, quickly), `crowd868.py` and `shared_ids.py` are measurement harnesses. |
 
 ### Frontend (`link-monitor/linkmonitor/page/`)
 
@@ -154,7 +163,7 @@ The branch has **everything built so far**:
 - **2.4 GHz ExpressLRS** is detected, counted and named live by `Elrs24Link`, with
   several links on the air at once. See "The 2.4 GHz detector" below.
 - **Team list from a file** (`teams.py`), used by the simulation. See "Naming teams" below.
-- The whole frontend and 148 passing tests.
+- The whole frontend and 150 passing tests.
 
 **No real receiver has been tried.** The monitor can read one, but so far it has only been fed simulated samples.
 

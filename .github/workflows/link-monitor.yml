@@ -6,6 +6,7 @@ on:
   push:
     paths:
       - "link-monitor/**"
+      - "!link-monitor/**.md"
       - ".github/workflows/link-monitor.yml"
 
 # it only reads the code
