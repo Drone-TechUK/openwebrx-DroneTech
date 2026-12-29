@@ -85,7 +85,7 @@ uv run python -m linkmonitor.teams teams.csv
 
 ## Logs
 
-Everything is saved as it is heard: the waterfall, each packet's time and place, the links and the timeline. A power cut costs
+Everything is saved as it is heard: the waterfall, each packet's time and frequency, the links and the timeline. A power cut costs
 the last 10 seconds, and up to a minute of the waterfall.
 
 - **New log** on the page closes the log and begins the next one. Links that are on the air carry on, with the same names.

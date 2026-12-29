@@ -119,7 +119,7 @@ Asked for: save a whole day, a button that closes the log and begins the next, t
   a registered ID proves it, and never two of the same run.
 - **Links have `spells`,** when they were on the air. The bars above each waterfall and the Link List of a review use them, so
   packets need only be fetched for up to 10 minutes in view.
-- **A fourth zoom level, `long`,** of 8 s a row, is for a whole day.
+- **A fourth zoom level, `long`,** of 6 s a row, is for a whole day.
 - **The page** opens a review with `?day=2026-12-29` or `?logs=NAME,NAME`, in a tab of its own, so that alerts go on. Links
   now use eight colours over and over, as a day has more than eight links.
 - **Measured:** about 90 MB an hour for each band. A made-up day of 10 hours and 440 links opened in 1.5 s, and moved
@@ -641,7 +641,8 @@ cybersecurity tasks."* The work then completed on 4.8 with all tests passing.
   six-byte recovery is impossible. Those four are the complete on-air identity.
 - **Viewer artifacts from the first session:** "RF link monitor: plan and
   specification", "RF link monitor: getting started guide", and the live
-  simulation. Reconcile this handover with the plan/spec doc.
+  simulation. The plan was brought up to date on 2026-12-29: it gives a status to every feature (F1 to F35), and what the partly
+  built ones lack. Change it there when one is finished.
 - **Run things** from `link-monitor/`: the sims with `python3 -m linkmonitor.scenarios SITE/recordings [session ...]` then
   `python3 -m linkmonitor.publish SITE`; the team list with `python3 -m linkmonitor.teams LIST.csv`; the tests with
   `python3 -m unittest discover -s tests -t .`.
