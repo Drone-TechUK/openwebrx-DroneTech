@@ -647,7 +647,14 @@ class ElrsLink(RepeatingLink):
     def near(self, packet):
         first, spread, _ = self.BAND
         away = (packet.frequency - first + spread / 2) % spread - spread / 2
-        return self.TAKES[0] <= packet.width <= self.TAKES[1] and abs(away) < 30e3
+        # mLRS uses the same channels, with longer packets
+        return (self.TAKES[0] <= packet.width <= self.TAKES[1] and abs(away) < 30e3
+                and (packet.length < self.length + 0.0012 or self.several(packet)))
+
+    def several(self, packet):
+        """True if this is a few of its packets in a row, with the gaps between them filled by another signal."""
+        more = (packet.length - self.length) / self.interval
+        return round(more) >= 1 and abs(more - round(more)) * self.interval < 0.0003 and self.due(packet)
 
     @classmethod
     def resembles(cls, packet):
@@ -657,6 +664,11 @@ class ElrsLink(RepeatingLink):
     def late(self, packet):
         x = (packet.start - self.origin) / self.interval
         return (x - round(x)) * self.interval
+
+    def sends(self, start):
+        """True if this link sends a packet at that moment, on whatever channel."""
+        x = (start - self.origin) / self.interval
+        return abs(x - round(x)) * self.interval <= 2 * self.TOLERANCE
 
     def due(self, packet):
         return abs(self.late(packet)) <= self.TOLERANCE
@@ -983,6 +995,8 @@ class MlrsLink(RepeatingLink):
     CRYSTAL = 40e-6     # how fast or slow the transmitter's clock may run, as a share
     NEEDED = 6          # frames that must agree before a link is believed
     AGAIN = 3           # times that a channel must have come round again as expected
+    HIDDEN = 5.0        # seconds for which collisions may hide one of its channels
+    APART = 4.0         # decibels between two links before their strength tells them apart
     ROUNDS = 4          # rounds after which a place that was never heard is one out of view
     SURE = 0.005        # the greatest chance of a wrong name that is accepted
 
@@ -996,6 +1010,10 @@ class MlrsLink(RepeatingLink):
         self.order, self.trust = {}, {}         # the channel at each place in the round
         self.view = None                        # the lowest and highest frequency that can be heard
         self.start_n = 0
+        self.others = set()                     # (place, channel) of another link that keeps the same beat
+        self.lately = {}                        # the last frame in which each place was heard
+        self.merged = deque(maxlen=100)         # packets of its own that ran into another one
+        self.answered = False                   # whether replies have been heard after the first packets
 
     @staticmethod
     def on_grid(band, frequency):
@@ -1006,6 +1024,19 @@ class MlrsLink(RepeatingLink):
     @classmethod
     def alike(cls, packet, mode):
         return abs(packet.length - mode[2]) < 0.02 * mode[2] + 0.0002 and 0.7 * mode[4] <= packet.width <= 1.35 * mode[4]
+
+    @classmethod
+    def starts(cls, packet, mode):
+        """When packets of this mode may have started that are all, or the first or last part, of what was heard.
+
+        Two radios that send on one channel at nearly the same moment are heard as one long packet. It
+        starts when the first of them did, and ends with the other.
+        """
+        if not packet.clean or cls.alike(packet, mode):
+            return [packet.start]
+        if mode[2] < packet.length < 3 * mode[1] and 0.7 * mode[4] <= packet.width <= 1.35 * mode[4]:
+            return [packet.start, packet.end - mode[2]]
+        return []
 
     @classmethod
     def resembles(cls, packet, band):
@@ -1026,24 +1057,36 @@ class MlrsLink(RepeatingLink):
         late = since - k * self.interval
         return self.n + k, late if abs(late) < abs(late - self.reply) else late - self.reply
 
-    def in_time(self, packet, late):
-        return abs(late) <= self.LATE + self.CRYSTAL * abs(packet.start - self.origin)
+    def in_time(self, start, late):
+        return abs(late) <= self.LATE + self.CRYSTAL * abs(start - self.origin)
 
     def due(self, packet):
-        return self.in_time(packet, self.place(packet.start)[1])
+        return self.in_time(packet.start, self.place(packet.start)[1])
+
+    def seat(self, packet):
+        """(frame number, seconds late) if the packet, or an end of it, is where and when this link sends, or None."""
+        channel = self.on_grid(self.band, packet.frequency)
+        for start in self.starts(packet, self.mode):
+            n, late = self.place(start)
+            if self.in_time(start, late) and channel is not None and self.order.get(n % self.hops) == channel:
+                return n, late
+        return None
 
     def matches(self, packet):
         channel = self.on_grid(self.band, packet.frequency)
-        if channel is None or not packet.begins or (packet.clean and not self.alike(packet, self.mode)):
+        if channel is None or not packet.begins:
             return False
+        if packet.clean and not self.alike(packet, self.mode):
+            return self.band != "2.4" and self.seat(packet) is not None
         n, late = self.place(packet.start)
-        if not self.in_time(packet, late):
+        if not self.in_time(packet.start, late):
             return False
         place = n % self.hops
         if place not in self.order:
-            return n - self.start_n < self.ROUNDS * self.hops and channel not in self.order.values()
+            return n - self.start_n < self.ROUNDS * self.hops and channel not in self.order.values() and (place, channel) not in self.others
         if self.order[place] != channel:
-            if packet.clean:
+            # another link may keep the same beat, so this proves something only if the right channel is silent
+            if packet.clean and n - self.lately.get(place, n) > 2 * self.hops:
                 self.trust[place] -= 1
                 if self.trust[place] <= 0:
                     del self.order[place]
@@ -1062,12 +1105,64 @@ class MlrsLink(RepeatingLink):
 
     def take(self, packet):
         super().take(packet)
-        n, late = self.place(packet.start)
+        if packet.clean and not self.alike(packet, self.mode):
+            self.merged.append(packet)
+        self._heard(packet)
+
+    def share(self, packet):
+        """Count a packet that another link has taken, if this one sent a part of it."""
+        if packet.link == self.number or packet.clean and self.alike(packet, self.mode) or self.seat(packet) is None:
+            return
+        self.count += 1
+        self.last = max(self.last, packet.end)
+        self.first, self.began = min(self.first, packet.start), min(self.began, packet.start)
+        self._heard(packet)
+
+    def _heard(self, packet):
+        n, late = self.seat(packet) or self.place(packet.start)
+        if packet.clean and self.alike(packet, self.mode):
+            self.answered = self.answered or packet.start - self.origin - (n - self.n) * self.interval > self.reply / 2
         self.origin, self.n = self.origin + (n - self.n) * self.interval + 0.2 * late, n
         place, channel = n % self.hops, self.on_grid(self.band, packet.frequency)
         if self.order.get(place, channel) == channel:
             self.order[place] = channel
             self.trust[place] = min(8, self.trust.get(place, 0) + 1)
+            self.lately[place] = n
+
+    def precedes(self, link):
+        """True if a link found later is the first speaker of this one, of which only the replies have been heard."""
+        if self.mode is not link.mode or self.hops != link.hops or self.answered:
+            return False
+        frames = (self.origin - self.reply - link.origin) / self.interval
+        turn = round(frames)
+        if abs(frames - turn) * self.interval > 2 * self.LATE:
+            return False
+        # frame n of this link is frame n + turn of the other
+        both = [(self.order.get((place - link.n - turn + self.n) % self.hops), channel) for place, channel in link.order.items()]
+        return any(a == b for a, b in both) and all(a in (None, b) for a, b in both)
+
+    def lacked(self, link):
+        """What a link found on this one's beat adds to its order, if that is only a channel not heard before, or None.
+
+        Collisions can hide a channel for a while. Two links rarely share a beat, and if they do they are
+        likely to want one channel, or one place in the round, for themselves.
+        """
+        if self.mode is not link.mode or self.hops != link.hops or link.first - self.began > self.HIDDEN:
+            return None
+        for lag in (0.0, self.reply):
+            frames = (link.origin - lag - self.origin) / self.interval
+            turn = round(frames)
+            if abs(frames - turn) * self.interval <= self.LATE + self.CRYSTAL * abs(link.origin - self.origin):
+                break
+        else:
+            return None
+        more = {(place - link.n + turn + self.n) % self.hops: channel for place, channel in link.order.items()}
+        for place, channel in more.items():
+            if (place, channel) in self.others or self.order.get(place, channel) != channel:
+                return None
+            if place not in self.order and channel in self.order.values():
+                return None
+        return more
 
     def same_beat(self, other):
         if self.mode is not other.mode:
@@ -1139,58 +1234,150 @@ class MlrsLink(RepeatingLink):
         return False
 
     @classmethod
-    def form(cls, pool, number, now, band):
+    def form(cls, pool, number, now, band, known=(), steady=()):
+        """Look for one link among these packets, and those that the `known` links took but do not explain.
+
+        `steady` are the ExpressLRS links on the air.
+        """
+        best = None
+        merged = [p for x in known for p in x.merged if p.start > now - 3.2]
         for mode in mlrs.MODES[band]:
-            group = sorted((p for p in pool if cls.alike(p, mode) and cls.on_grid(band, p.frequency) is not None), key=lambda p: p.start)
+            if band == "2.4":
+                group = [(p.start, p, cls.on_grid(band, p.frequency)) for p in pool if cls.alike(p, mode)]
+            else:
+                group = [(start, p, cls.on_grid(band, p.frequency)) for p in pool + merged if p.clean or cls.alike(p, mode)
+                         for start in cls.starts(p, mode)]
+                group = [x for x in group if not any(y.explains(x[0], x[2]) for y in known)]
+                # ExpressLRS runs in step with some modes, so what it does to their packets repeats as well
+                group = [x for x in group if cls.alike(x[1], mode) or not any(
+                    y.sends(x[0]) if x[0] == x[1].start else y.sends(x[1].end - y.length) for y in steady)]
+            group = [x for x in group if x[2] is not None]
             if len(group) < cls.NEEDED:
                 continue
-            _, interval, length, most, _ = mode
-            starts = np.array([p.start for p in group])
-            phase = starts % interval
-            order = np.argsort(phase)
-            ring = np.concatenate((phase[order], phase[order] + interval))
-            count = np.searchsorted(ring, ring[:len(group)] + 2 * cls.LATE, "right") - np.arange(len(group))
-            found = []
-            for at in np.argsort(-count, kind="stable")[:4].tolist():
-                middle = float(ring[at:at + count[at]].mean())
-                # this may be the first packet of each frame, or the reply
-                found += [cls._try(group, band, mode, origin, most, number, now) for origin in (middle, middle - length - mlrs.REPLY)]
-            found = [x for x in found if x]
-            if found:
-                return max(found, key=lambda x: len(x[1]))
-        return None
+            most = mode[3]
+            for hops in sorted({min(most, x) for x in (24, 18, 12, 6, 2) if x == most or band == "2.4" and x >= 12}, reverse=True):
+                found = cls._round(cls._seats(group, mode, hops), mode, hops, band)
+                if found and (best is None or found[0] > best[0]):
+                    best = found + (mode, hops)
+        if best is None:
+            return None
+        _, origin, mine, others, order, mode, hops = best
+        link = cls(number, now, band, mode, hops, origin, mine[0].start)
+        link.others = others
+        # it may show only as an end of packets that ran together, and those teach nothing new
+        link.order, link.trust = order, dict.fromkeys(order, 1)
+        return link, mine
+
+    def explains(self, start, channel):
+        n, late = self.place(start)
+        return channel is not None and self.in_time(start, late) and self.order.get(n % self.hops) == channel
 
     @classmethod
-    def _try(cls, group, band, mode, origin, most, number, now):
+    def _seats(cls, group, mode, hops):
+        """Channels that are used again and again at one point in the round, as [[phase, channel, packets, answered]].
+
+        `answered` is true if a reply follows on the same channel. Then the packets of both are there, and the
+        phase is that of the first.
+        """
         _, interval, length, _, _ = mode
-        frames = {}
-        for p in group:
-            for lag in (0.0, length + mlrs.REPLY):
-                k = round((p.start - origin - lag) / interval)
-                if abs(p.start - origin - lag - k * interval) <= cls.LATE:
-                    frames.setdefault(k, []).append((cls.on_grid(band, p.frequency), p))
-                    break
-        # both packets of a frame are on one channel
-        frames = {k: v for k, v in frames.items() if len({c for c, _ in v}) == 1}
-        if len(frames) < cls.NEEDED:
-            return None
-        for hops in sorted({min(most, x) for x in (24, 18, 12, 6, 2) if x == most or band == "2.4" and x >= 12}, reverse=True):
-            seats, again, wrong = {}, 0, 0
-            for k in sorted(frames):
-                channel = frames[k][0][0]
-                if k % hops not in seats:
-                    seats[k % hops] = channel
-                elif seats[k % hops] == channel:
-                    again += 1
+        whole, reply = hops * interval, length + mlrs.REPLY
+        places = defaultdict(list)
+        for start, p, channel in group:
+            places[channel].append((start % whole, start, p))
+        seats = []
+        for channel, heard in places.items():
+            heard.sort(key=lambda x: x[0])
+            runs = [[heard[0]]]
+            for x in heard[1:]:
+                if x[0] - runs[-1][0][0] <= 2 * cls.LATE:
+                    runs[-1].append(x)
                 else:
-                    wrong += 1
-            # each channel has one place in the round. With one channel in view, all the rest of the round is silent
-            if again >= cls.AGAIN and wrong <= 0.1 * again and len(set(seats.values())) >= max(0.9 * len(seats), 2 if band == "433" else 1):
+                    runs.append([x])
+            if len(runs) > 1 and runs[0][0][0] + whole - runs[-1][0][0] <= 2 * cls.LATE:
+                runs[0] = [(at - whole, *x) for at, *x in runs.pop()] + runs[0]
+            again = [(sum(x[0] for x in run) / len(run), [x[1:] for x in run]) for run in runs if len(run) >= 2]
+            used = set()
+            for a, (at, packets) in enumerate(again):
+                b = next((b for b, (other, _) in enumerate(again) if b != a and b not in used
+                          and abs((other - at - reply + whole / 2) % whole - whole / 2) <= cls.LATE), None)
+                if a not in used and b is not None:
+                    used |= {a, b}
+                    seats.append((at, channel, packets + again[b][1], True))
+            seats += [(at, channel, packets, False) for a, (at, packets) in enumerate(again) if a not in used]
+        return seats
+
+    @classmethod
+    def _round(cls, seats, mode, hops, band):
+        """The best link among such channels, as (frames heard, when a frame began, packets, places of other links, order).
+
+        Two links can happen to keep one beat. Each has one channel at a time and uses it once in a round, so what
+        does not fit is another link's.
+        """
+        _, interval, length, _, _ = mode
+        reply, best = length + mlrs.REPLY, None
+        off = lambda x: abs((x + interval / 2) % interval - interval / 2)
+        for beat, _, _, answered in seats:
+            mine = []
+            for at, channel, packets, both in seats:
+                if off(at - beat) <= cls.LATE:
+                    late = 0.0
+                elif not both and off(at - beat - reply) <= cls.LATE:
+                    late = reply        # only the reply was heard here
+                else:
+                    continue
+                mine.append((round((at - late - beat) / interval) % hops, channel, late, packets))
+            mine.sort(key=lambda x: -len(x[3]))
+            chosen, level, beside = {}, None, 0
+            rest = cls._weaker(mine, hops, band)
+            mine = [x for x in mine if x not in rest]
+            # a hop never goes to the next channel up or down, except perhaps from the last of a round to the first
+            steps = lambda x: sum(abs(x[1] - chosen[near][0]) == 1 for near in ((x[0] - 1) % hops, (x[0] + 1) % hops) if near in chosen)
+            while mine:
+                fit = [x for x in mine if x[0] not in chosen and all(x[1] != c for c, *_ in chosen.values())
+                       and (band == "433" or beside + steps(x) <= 1)]
+                if not fit:
+                    break
+                # of two links on one beat, one is usually stronger
+                take = fit[0] if level is None else min(fit, key=lambda x: abs(cls._level(x[3]) - level))
+                level = cls._level(take[3]) if level is None else level
+                beside += steps(take)
+                chosen[take[0]] = take[1:]
+                mine.remove(take)
+            frames = {}
+            for place, (channel, late, packets) in chosen.items():
+                for start, p in packets:
+                    k = round((start - late - beat) / interval - 0.02)
+                    if (k - place) % hops:
+                        k = round((start - reply - beat) / interval)
+                    frames.setdefault(k, []).append(p)
+            again = len(frames) - len(chosen)
+            if len(frames) < cls.NEEDED or again < cls.AGAIN * (1 if answered else 2) or len(chosen) < (2 if band == "433" else 1):
+                continue
+            if best is None or len(frames) > best[0]:
                 first = min(frames)
-                mine = sorted((p for v in frames.values() for _, p in v), key=lambda p: p.start)
-                link = cls(number, now, band, mode, hops, origin + first * interval, mine[0].start)
-                return link, mine
-        return None
+                best = (len(frames), beat + first * interval, sorted({p for x in frames.values() for p in x}, key=lambda p: p.start),
+                        {((place - first) % hops, channel) for place, channel, *_ in mine + rest},
+                        {(place - first) % hops: channel for place, (channel, *_) in chosen.items()})
+        return best
+
+    @classmethod
+    def _weaker(cls, seats, hops, band):
+        """The channels that are not the most-heard link's, if two links share this beat and one is clearly stronger."""
+        level = [cls._level(x[3]) for x in seats]
+        # one link is never on two channels at once, nor on one channel twice in a round
+        pairs = [(a, b) for a in range(len(seats)) for b in range(a)]
+        clash = [(a, b) for a, b in pairs if (seats[a][0] == seats[b][0]) != (seats[a][1] == seats[b][1])]
+        # and it hops to the next channel up or down once in a round at most
+        beside = [(a, b) for a, b in pairs if band != "433" and abs(seats[a][1] - seats[b][1]) == 1
+                  and (seats[a][0] - seats[b][0]) % hops in (1, hops - 1)]
+        if len(beside) > 1:
+            clash += beside
+        apart, middle = max(((abs(level[a] - level[b]), (level[a] + level[b]) / 2) for a, b in clash), default=(0, 0))
+        return [x for x, y in zip(seats, level) if (y > middle) != (level[0] > middle)] if apart > cls.APART else []
+
+    @staticmethod
+    def _level(packets):
+        return max(p.level for _, p in packets)
 
 
 class LoraLink(Link):
@@ -1433,6 +1620,7 @@ class LinkTracker:
     HOLD = 1.5          # seconds a new link's alert may wait for its ID: most have one by then
     WONDER = 6.0        # seconds to wait for an ID before comparing hop orders instead
     GIVE_UP = 15.0      # seconds after which a link is not compared with earlier ones any more
+    MOST = 24           # links that may be found, or joined to others, in one go
     BROAD = 5e6         # wider than any link looked for here: Wi-Fi, mostly
 
     def __init__(self, low, high, network_ids=True, teams=()):
@@ -1478,6 +1666,9 @@ class LinkTracker:
             for link in order:
                 if link.active and self._fits(link, p) and link.matches(p):
                     link.take(p)
+                    for x in self.links:
+                        if x is not link and x.active and isinstance(x, MlrsLink):
+                            x.share(p)
                     break
             else:
                 owner = next((x for x in self.links if x.active and x.owns(p)), None)
@@ -1537,11 +1728,16 @@ class LinkTracker:
         if kind is HopLink:
             return kind.form(pool, number, now, self.plans)
         if kind is MlrsLink:
-            found = kind.form(pool, number, now, self.band)
+            active = [x for x in self.links if x.active]
+            found = kind.form(pool, number, now, self.band, [x for x in active if isinstance(x, MlrsLink)], [x for x in active if type(x) is ElrsLink])
             if found:
                 found[0].view = self.low, self.high
             return found
         right = [p for p in (clean if kind is ElrsLink else pool) if kind.WIDTH == (0, 0) or kind.WIDTH[0] <= p.width <= kind.WIDTH[1]]
+        if kind is ElrsLink:
+            # two packets in a row can look like one of a slower link
+            fast = [x for x in self.links if x.active and isinstance(x, ElrsLink)]
+            right = [p for p in right if not any(x.several(p) for x in fast)]
         if kind is XbeeLink:
             # two links that send at once on neighbouring channels look like one packet as wide as this
             timed = [x for x in self.links if x.active and isinstance(x, (Elrs24Link, MlrsLink))]
@@ -1549,7 +1745,8 @@ class LinkTracker:
         return kind.form(right, number, now)
 
     def _form(self, now):
-        while True:
+        # a limit, so that nothing found again and again can hold up the monitor
+        for _ in range(self.MOST):
             recent = [p for p in self.pool if p.begins and p.start > now - 3.2]
             clean = [p for p in recent if p.clean]
             # a supported type may still make out what has been listed as unknown
@@ -1572,6 +1769,27 @@ class LinkTracker:
                 taken = {id(p) for p in mine}
                 for p in mine:
                     twin.take(p)
+                self.pool = [p for p in self.pool if id(p) not in taken]
+                continue
+            alike = [x for x in self.links if x.active and isinstance(x, MlrsLink)]
+            replies = next((x for x in alike if isinstance(link, MlrsLink) and x.precedes(link)), None)
+            if replies is not None:
+                replies.origin -= replies.reply
+            whole = next((x for x in alike if isinstance(link, MlrsLink) and x.lacked(link) is not None), None)
+            if whole is not None:
+                for place, channel in whole.lacked(link).items():
+                    whole.order.setdefault(place, channel)
+                    whole.trust.setdefault(place, 1)
+                self._take_back(whole, mine, now)
+                taken = {id(p) for p in mine}
+                latest = whole.origin, whole.n
+                for p in mine:
+                    if any(x is not whole and x.number == p.link for x in alike):
+                        whole.share(p)
+                    else:
+                        whole.take(p)
+                if whole.n < latest[1]:
+                    whole.origin, whole.n = latest
                 self.pool = [p for p in self.pool if id(p) not in taken]
                 continue
             owner = next((x for x in self.links if x.active and isinstance(x, Elrs24Link) and isinstance(link, Elrs24Link)
@@ -1598,7 +1816,10 @@ class LinkTracker:
                 kind = "present" if now < self.SETTLING else "started"
             began = min(p.start for p in mine)
             for p in mine:
-                link.take(p)
+                if isinstance(link, MlrsLink) and any(x.number == p.link for x in alike):
+                    link.share(p)       # another link sent the other part of it
+                else:
+                    link.take(p)
             taken = {id(p) for p in mine}
             self.pool = [p for p in self.pool if id(p) not in taken]
             # sweep up anything else that now fits

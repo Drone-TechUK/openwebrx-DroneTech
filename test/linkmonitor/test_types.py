@@ -6,7 +6,7 @@ import numpy as np
 
 from owrx.linkmonitor import mlrs, sik
 from owrx.linkmonitor.links import (
-    ELRS_24_MODES, Elrs24Link as Elrs24, LinkTracker, LoraLink, MlrsLink as HeardMlrs, UnknownLink, XbeeLink as HeardXbee)
+    ELRS_24_MODES, Elrs24Link as Elrs24, ElrsLink as HeardElrs, LinkTracker, LoraLink, MlrsLink as HeardMlrs, UnknownLink, XbeeLink as HeardXbee)
 from owrx.linkmonitor.monitor import RATE_24, SLICE_24
 from owrx.linkmonitor.packets import Packet
 from owrx.linkmonitor.simulator import (
@@ -75,6 +75,114 @@ class MlrsLinkTest(TestCase):
         # the same channels in another order are another radio
         link.order = dict(zip(visible, [order[p] for p in visible[1:] + visible[:1]]))
         self.assertIsNone(link.identify([("Osprey", "osprey")]))
+
+
+class CrowdedMlrsTest(TestCase):
+    """Several radios on the channels that mLRS and ExpressLRS share at 868 MHz."""
+
+    @staticmethod
+    def heard(radio, seconds, rng):
+        # what a perfect receiver makes of one radio, in the channels that are in view
+        return [Packet(t, t + length, f, 0.99 * radio.width, level, True) for t, length, f, level, _ in radio.packets(seconds, rng)
+                if 865.6e6 < f < 867.6e6]
+
+    @staticmethod
+    def phrases(count, rng):
+        while count:
+            phrase = "".join(rng.choice(list(mlrs.CHARACTERS), 6))
+            order = mlrs.channels(mlrs.seed(phrase), "868", 6)
+            if sum(5 <= c <= 8 for c in order) >= 2:
+                count -= 1
+                yield phrase, order
+
+    def test_any_one_radio_is_one_link(self):
+        rng = np.random.default_rng(1)
+        for phrase, order in self.phrases(60, rng):
+            packets = self.heard(MlrsLink(phrase, "868", "31 Hz"), 2.5, rng)
+            link, mine = HeardMlrs.form(packets, 1, 2.5, "868")
+            self.assertEqual((len(mine), link.others), (len(packets), set()), order)
+
+    def test_two_radios_on_one_beat_come_apart(self):
+        rng = np.random.default_rng(2)
+        phrases, tried = self.phrases(160, rng), 0
+        for (one, a), (other, b) in zip(phrases, phrases):
+            strong, weak = MlrsLink(one, "868", "19 Hz", ground_db=34, air_db=30), MlrsLink(other, "868", "19 Hz", ground_db=22, air_db=18)
+            sent = self.heard(strong, 3, np.random.default_rng(3)), self.heard(weak, 3, np.random.default_rng(3))
+            seats = [{(i, c) for i, c in enumerate(order) if 5 <= c <= 8} for order in (a, b)]
+            places, used = zip(*seats[0] | seats[1])
+            beside = sum(abs(c - d) == 1 and (j - i) % 6 == 1 for i, c in seats[0] | seats[1] for j, d in seats[0] | seats[1])
+            if seats[0] & seats[1] or len(set(places)) == len(set(used)) == len(places) and beside <= 1:
+                continue        # they meet on one channel, or together could be one radio: nobody could tell
+            tried += 1
+            pool, levels = sorted(sent[0] + sent[1], key=lambda p: p.start), []
+            for _ in range(2):
+                _, mine = HeardMlrs.form(pool, 1, 3.0, "868")
+                pool = [p for p in pool if p not in mine]
+                levels.append({p.level > 26 for p in mine})
+            self.assertEqual((sorted(map(tuple, levels)), pool), ([(False,), (True,)], []), (a, b))
+        self.assertGreater(tried, 40)
+
+    def test_two_teams_on_the_same_speed_beside_expresslrs(self):
+        # the radios of the first two send at the same moments
+        for seed in (5, 6):
+            monitor = listen(866500000, [MlrsLink("falcon", "868", "31 Hz", 0.5), MlrsLink("kestr1", "868", "31 Hz", 0.7),
+                                         ElrsLink((9, 8, 7, 6), 100)], 7, seed=seed)
+            self.assertEqual(sorted(x.CODE for x in monitor.tracker.links), ["ELRS", "mLRS", "mLRS"], seed)
+
+    def test_two_radios_that_jam_each_other_are_both_listed(self):
+        # one channel order, a few milliseconds apart: every packet of one runs into the other's
+        class Late(MlrsLink):
+            def packets(self, end, rng):
+                sent = MlrsLink.packets(self, end, np.random.default_rng(4))
+                return [(t + self.late, length, f, level + self.louder, sender) for t, length, f, level, sender in sent]
+
+        for late, louder in ((0.0022, 0), (0.0022, 5), (0.009, -8)):
+            with self.subTest(late=late, louder=louder):
+                pair = [Late("kestr1", "868", "31 Hz", 0.3) for _ in range(2)]
+                pair[0].late, pair[0].louder, pair[1].late, pair[1].louder = 0, 0, late, louder
+                monitor = listen(866500000, pair, 4)
+                self.assertEqual([(x.CODE, x.active) for x in monitor.tracker.links], [("mLRS", True)] * 2)
+
+    def test_a_radio_first_known_by_its_replies_stays_one_link(self):
+        rng = np.random.default_rng(5)
+        packets = self.heard(MlrsLink("kestr1", "868", "19 Hz"), 6, rng)
+        replies = sorted(p.start for p in packets)[1::2]
+        tracker = LinkTracker(*HIGH)
+        for quarter in range(1, 25):
+            tracker.feed([p for p in packets if quarter / 4 - 0.25 <= p.end < quarter / 4 and (p.start in replies or p.start > 3)], quarter / 4)
+        self.assertEqual([(x.CODE, x.answered) for x in tracker.links], [("mLRS", True)])
+
+    def test_a_strong_neighbours_skirt_is_no_radio(self):
+        # as one stops, a much stronger one starts on the channel above
+        class Pair(MlrsLink):
+            def packets(self, end, rng):
+                return [x for k in range(20) for x in ((0.1 * k, 0.0132, 863.275e6 + 6 * 525e3, 17, 0), (0.1 * k + 0.0131, 0.0132, 863.275e6 + 7 * 525e3, 30, 0))]
+
+        packets = listen(866500000, [Pair("osprey", "868", "31 Hz")], 2).packets
+        self.assertEqual([round(p.width / 1e3) for p in packets if p.width < 300e3 and p.length > 0.002 and p.frequency > 866e6], [])
+        self.assertEqual(sum(abs(p.length - 0.0132) < 0.001 and p.width > 450e3 for p in packets), 40)
+
+    def test_signals_on_neighbouring_channels_are_heard_apart(self):
+        class Once(MlrsLink):
+            def __init__(self, channel, start, level):
+                super().__init__("osprey", "868", "31 Hz")
+                self.packet = start, 0.3, 863.275e6 + 525e3 * channel, level, 1
+
+            def packets(self, end, rng):
+                return [self.packet]
+
+        for level in (12, 22, 32):
+            packets = listen(866500000, [Once(6, 0.2, 22), Once(7, 0.3, level)], 1.0).packets
+            self.assertEqual([(round((p.frequency - 863.275e6) / 525e3), round(p.start, 2), round(p.length, 2), p.clean) for p in packets],
+                             [(6, 0.2, 0.3, True), (7, 0.3, 0.3, True)], level)
+
+    def test_expresslrs_does_not_claim_the_packets_of_others(self):
+        link = HeardElrs(1, 0.0, 100, 0.00877, 0.0, 0.0)
+        packet = lambda length, start=0.0: Packet(start, start + length, 863.275e6 + 6 * 525e3, 500e3, 25.0, True)
+        self.assertTrue(link.near(packet(0.00877)))
+        self.assertFalse(link.near(packet(0.0132)))         # mLRS
+        self.assertTrue(link.near(packet(0.01877)))         # two of its own in a row, with the gap filled
+        self.assertFalse(link.near(packet(0.01877, 0.003)))
 
 
 class FixedChannelTest(TestCase):

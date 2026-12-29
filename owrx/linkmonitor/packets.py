@@ -86,7 +86,7 @@ class Packet:
 
 
 class _Track:
-    __slots__ = ("first", "last", "low", "high", "rows", "total", "head", "tail", "clean", "recent", "peaks", "full")
+    __slots__ = ("first", "last", "low", "high", "rows", "total", "head", "tail", "clean", "recent", "peaks", "full", "across")
 
     def __init__(self, row, low, high, clean):
         self.first = self.last = row
@@ -97,6 +97,7 @@ class _Track:
         self.recent = []
         self.peaks = []     # the strongest bin in each row
         self.full = 0       # rows in which it filled its whole width
+        self.across = row   # the last row in which it reached across its channel, beside another signal
 
 
 class PacketFinder:
@@ -114,6 +115,10 @@ class PacketFinder:
     SWEEPS = 5e6        # samples a second, above which a row is too short to show a LoRa sweep
     LORA = (62500, 125000, 250000, 500000)      # its usual bandwidths, in Hz
     SPELL, SPELLS = 0.25, 10                    # a signal never stops if it is there for so many spells of so many seconds
+    # ExpressLRS and mLRS share these channels at 868 MHz: the first one's middle, the spacing and how many.
+    # Each signal is 500 kHz wide, so two on neighbouring channels touch
+    GRID, GRID_BAND = (863275000, 525000, 13), (863e6, 870e6)
+    SINGLE = 68         # bins: a run wider than this holds more than one signal
 
     def __init__(self, rate, centre):
         self.sweeps = rate < self.SWEEPS
@@ -124,6 +129,12 @@ class PacketFinder:
         self.row = 0
         self.open = []
         self.there, self.power, self.rows = np.zeros(BINS), np.zeros(BINS), 0
+        self.edges = []         # the bin at which each channel begins, and the last one ends
+        if self.sweeps and self.GRID_BAND[0] < centre < self.GRID_BAND[1]:
+            first, spread, count = self.GRID
+            self.edges = [round((first + (k - 0.5) * spread - centre) / self.bin + BINS / 2) for k in range(count + 1)]
+        # the channel at every half bin, or None
+        self.at = [next((k for k in range(len(self.edges) - 1) if self.edges[k] <= x / 2 < self.edges[k + 1]), None) for x in range(2 * BINS + 2)]
         self.spells = []        # the share of each spell in which every bin held a signal, and the power there
 
     def steady(self):
@@ -176,20 +187,80 @@ class PacketFinder:
             peak, c, d = strongest[r]
             if top < peak * self.SPLASH and a < d + self.NEARBY and b > c - self.NEARBY:
                 continue
-            line = smooth[r, a:b]
-            keep = np.nonzero(line > line.max() * self.DEPTH)[0]
-            self._add(self.row + r, a + int(keep[0]), a + int(keep[-1]) + 1, power[r], rise, found)
+            for a, b, k in self._parts(a, b, smooth[r], self.row + r):
+                line = smooth[r, a:b]
+                keep = np.nonzero(line > line.max() * self.DEPTH)[0]
+                here = power[r]
+                if k is not None:
+                    here = np.full(BINS, rise, power.dtype)
+                    inside = slice(max(0, self.edges[k]), max(0, self.edges[k + 1]))
+                    here[inside] = power[r, inside]
+                self._add(self.row + r, a + int(keep[0]), a + int(keep[-1]) + 1, here, rise, found, k)
         self.row += rows
         self._close(found, rise)
         return found
 
+    def _channel(self, low, high):
+        """The channel of the grid that such a signal is in, or None."""
+        return self.at[low + high]
+
+    def _fills(self, t):
+        """The channel of the grid that a signal fills from edge to edge, or None. Other radios are not in the middle of one."""
+        k = self._channel(t.low, t.high) if 45 <= t.high - t.low <= self.SINGLE else None
+        return k if k is not None and abs(t.low + t.high - self.edges[k] - self.edges[k + 1]) <= 8 else None
+
+    def _filled(self, row):
+        """Channels of the grid that a signal has filled until just now, as {channel: its track}."""
+        return {self._fills(t): t for t in self.open if t.last >= row - 2 and self._fills(t) is not None}
+
+    def _parts(self, a, b, line, row):
+        """Cut a run at the edges of the channels, if signals on neighbouring ones have grown together.
+
+        Gives (low, high, channel), and one uncut run without a channel if it may be a single signal.
+        """
+        whole = [(a, b, None)]
+        inside = [k for k in range(len(self.edges) - 1) if min(b, self.edges[k + 1]) - max(a, self.edges[k]) >= 4]
+        if len(inside) < 2:
+            return whole
+        filled = self._filled(row)
+        peak = float(line[a:b].max())
+        strong = np.nonzero(line[a:b] > peak * self.DEPTH)[0]
+        low, high = a + int(strong[0]), a + int(strong[-1]) + 1
+        if not any(k in filled for k in inside):
+            # at least one end must be about where a channel ends, or out of view. Strong signals spread a little
+            on_grid = low <= 6 or high >= BINS - 6 or min(abs(low - e) for e in self.edges) <= 9 or min(abs(high - e) for e in self.edges) <= 9
+            if high - low <= self.SINGLE or not on_grid:
+                return whole
+        parts = []
+        for k in inside:
+            c, d = max(a, self.edges[k]), min(b, self.edges[k + 1])
+            top = float(line[c:d].max())
+            if top < peak * self.SPLASH:
+                continue
+            there = np.nonzero(line[c:d] > top * self.DEPTH)[0]
+            # the skirt of a stronger neighbour stays near the edge
+            reach = max(c + int(there[-1]) + 1 - self.edges[k] if k - 1 in inside else 0, self.edges[k + 1] - c - int(there[0]) if k + 1 in inside else 0)
+            across = top == peak or reach > 0.6 * (self.edges[k + 1] - self.edges[k])
+            if k in filled:
+                # nor may it fill the gap after a packet. A slow sweep is on the near side for a row or two
+                track, inner = filled[k], slice(max(0, self.edges[k] + 5), max(0, self.edges[k + 1] - 5))
+                track.across = row if across else track.across
+                across = row - track.across <= 2 and line[inner].sum() > 0.2 * track.total[inner].sum() / track.rows
+            if across:
+                parts.append((c, d, k))
+        return parts if len(parts) > 1 or any(k in filled for _, _, k in parts) else whole
+
     def _gap(self, t):
         return self.THIN_GAP if t.high - t.low <= self.THIN else self.GAP
 
-    def _add(self, row, a, b, line, rise, found):
-        track, clean = None, True
+    def _add(self, row, a, b, line, rise, found, channel=None):
+        track, clean, alone = None, True, channel is None
+        if self.edges and alone and b - a <= self.SINGLE:
+            channel = self._channel(a, b)
         for t in self.open:
             if t.last >= row - 1 - self._gap(t) and a < t.high + 3 and b > t.low - 3:
+                if channel is not None and min(b, t.high) - max(a, t.low) < 8 and self._fills(t) not in (None, channel):
+                    continue        # they touch, but are on neighbouring channels
                 track = t
                 break
         if track is not None:
@@ -214,6 +285,8 @@ class PacketFinder:
         if track is None:
             track = _Track(row, a, b, clean)
             self.open.append(track)
+        if alone:
+            track.across = row
         strength = float(line[a:b].sum())
         if track.last != row or not track.rows:
             track.rows += 1
