@@ -1,6 +1,6 @@
 # RF link monitor — handover for a new session
 
-**Last updated:** 2026-12-28
+**Last updated:** 2026-12-29
 **Branch:** `dronetech` (fork of OpenWebRX+, `github.com/Drone-TechUK/openwebrx-dronetech`)
 **Written to brief a fresh session continuing this work.**
 
@@ -42,11 +42,41 @@ Everything below stays inside that scope.
 
 ## 2. What exists today
 
-### Architecture (all under `owrx/linkmonitor/`)
+### A program of its own (decided 2026-12-29)
 
-The package was called `owrx/monitor/` until 2026-12-28. That name hid upstream's
-`owrx/monitor.py`, which the DRM and TETRA decoders import, so it was renamed.
-Do not add a package called `owrx.monitor` again.
+The monitor is **stand-alone**, in `link-monitor/`, and shares nothing with OpenWebRX+, which runs on Linux only. It is
+meant for a Raspberry Pi, an Ubuntu laptop and a Windows laptop. It needs only Python 3.10 and numpy, which
+`tests/test_imports.py` checks. How to start it is in `link-monitor/README.md`. The one trace left outside that folder is a
+line in `.gitignore`, for private team lists.
+
+Do not add a package called `owrx.monitor`: it would hide upstream's `owrx/monitor.py`, which its DRM and TETRA decoders need.
+
+```
+RTL-SDR → rtl_tcp → process for each receiver (live.Listener: Follower → Monitor) → Store → Server → page
+```
+
+| File | Role |
+|---|---|
+| `receiver.py` | The `rtl_tcp` client, and `Program`, which starts and stops `rtl_tcp`. `TROUBLES` turns what it says into plain words. |
+| `simulated.py` | Speaks as `rtl_tcp` does and sends the "busy" session at the pace of real signals. `--simulate` uses it. |
+| `live.py` | `Listener` runs in a process of its own for each receiver. `Follower` turns what the monitor finds into changes. `Store` keeps the last 30 minutes and gives a page all of it, or just what it lacks. |
+| `server.py` | A small web server from the standard library. Only this computer can reach it, unless `--share` is given. |
+| `__main__.py` | The `linkmonitor` command. |
+
+- **One clock.** Every band counts seconds from the moment the program started. When nothing is received, `Monitor.skip`
+  leaves a gap: links are not followed across it, and are found again as "already on the air", without an alert.
+- **Lost samples** are noticed by blocks that suddenly come later than their samples say, and stay late.
+- **The picture runs 0.8 s behind** so that it moves evenly. Alerts do not wait for it.
+- **A packet's link may change later,** when a link is recognised or gets its old number back. `Follower` tells the page (`moved`).
+- **One receiver can move** between 433 and 868 MHz from the page. Each band keeps its own monitor meanwhile.
+- **The page** (`page/`) is the same for live and recorded sessions. It asks for `live.json` first, and plays recordings if there is none.
+- **Never read samples from `rtl_sdr` or `hackrf_transfer` through a pipe on Windows:** see "Running on other computers".
+- **Tested** with simulated receivers only: here, on Windows Python under Wine, and the same tests on emulated ARM. The real
+  `rtl_tcp` was started without a receiver. 40 minutes of a busy band used 25 MB and 8% of a core, and stayed there.
+- **Not done:** HackRF input, so 2.4 GHz is not live; keeping a whole day on disk; double-click installers; tests on real
+  Windows and ARM machines through GitHub Actions; **and any real receiver.**
+
+### The detector
 
 A clean pipeline; the detector runs identically on simulated and real input:
 
@@ -65,11 +95,11 @@ raw 8-bit I/Q  →  Spectrum (FFT + noise floor)  →  PacketFinder (bursts → 
 | `teams.py` | Reads the list of registered radios from a CSV file, and refuses it if an ID could put a wrong name on a link. `example-teams.csv` is the list the simulation uses. |
 | `simulator.py` | Generates the raw 8-bit I/Q `rtl_sdr` would write (`SikLink`, `ElrsLink`, `Elrs24Link`, `Hopper`, `KeyFob`, `WiFi`, `NoiseBurst`, `Scene`), and the same from a HackRF at 20 MS/s. Firmware-faithful hop orders/timing; strengths/fading are modelled. |
 | `monitor.py` | `Monitor` ties Spectrum + PacketFinder + LinkTracker together. |
-| `history.py` | Waterfall as greyscale PNG tiles at three zoom levels. |
+| `history.py` | The waterfall at three zoom levels: `Waterfall` makes the rows, and `History` writes them as greyscale PNG tiles. |
 | `scenarios.py`, `recording.py`, `publish.py` | Build the simulated viewer sessions and write recordings the page can open. |
-| `test/linkmonitor/` | 128 tests, all passing. `accuracy.py` (raw samples), `field24.py` (many random 2.4 GHz fields, quickly), `crowd868.py` and `shared_ids.py` are measurement harnesses. |
+| `tests/` | 148 tests, all passing. `accuracy.py` (raw samples), `field24.py` (many random 2.4 GHz fields, quickly), `crowd868.py` and `shared_ids.py` are measurement harnesses. |
 
-### Frontend (`htdocs/monitor/`)
+### Frontend (`link-monitor/linkmonitor/page/`)
 
 `index.html` + `monitor.css` + `monitor.js`, laid out as asked on 2026-12-28:
 
@@ -124,18 +154,14 @@ The branch has **everything built so far**:
 - **2.4 GHz ExpressLRS** is detected, counted and named live by `Elrs24Link`, with
   several links on the air at once. See "The 2.4 GHz detector" below.
 - **Team list from a file** (`teams.py`), used by the simulation. See "Naming teams" below.
-- The whole frontend and 128 passing tests.
+- The whole frontend and 148 passing tests.
 
-**"Live" means the code path, not a receiver.** Nothing connects the monitor to a
-radio yet: it has only been fed simulated samples.
+**No real receiver has been tried.** The monitor can read one, but so far it has only been fed simulated samples.
 
 ### Running on other computers: findings (2026-12-29)
 
-**Nothing here has been decided.** Wanted: Raspberry Pi, Ubuntu laptop, Windows laptop, and Android if possible.
-
-The monitor needs only Python and numpy, and does not use the rest of OpenWebRX+. OpenWebRX+ itself runs on Linux only.
-**Proposal:** a program of its own, with its own small web server, in place of a part of OpenWebRX+. Nothing is lost by
-it so far, because the two have never been connected.
+Wanted: Raspberry Pi, Ubuntu laptop, Windows laptop, and Android if possible. This is why the monitor became a program
+of its own.
 
 The same 14 recordings (11,000 packets) gave the same packets, links and alerts everywhere they were tried. Seconds
 of one core for each second of signal, all on the cloud machine, so these compare software and not computers:
@@ -248,7 +274,7 @@ on made-up signals (fixed, hopping, never stopping), not on models of the radios
   random IDs in each. `test_elrs.py` keeps some of its output. The 2.4 GHz packet timings are
   the same from 3.0 to 4.1. In 2.x the 500 Hz and 50 Hz packets are longer, so those two
   modes are not recognised.
-- **Team list:** `python3 -m owrx.linkmonitor.teams LIST.csv` checks one, and
+- **Team list:** `python3 -m linkmonitor.teams LIST.csv` checks one, and
   `Monitor(teams=teams.load("LIST.csv"))` uses it. The whole list is refused if two teams share
   an ID, or have IDs that hop alike (`elrs.alike`, `mlrs.alike`), or if a SiK ID is 25 or above 499. Nothing
   loads the list by itself yet, because nothing runs the monitor on a real receiver yet.
@@ -307,8 +333,7 @@ It stays on one 20 MHz slice, as agreed, and the earlier sweeping model
     of runs into packets (`_add`) is still done one by one.
   - It finds what it found before: all 177,470 packets of the simulated sessions are the same. Do the same check after any
     change for speed. Two shortcuts that looked harmless were not, and `test_packets.py` now covers them.
-- **Memory grows without end.** `Monitor.packets` and `Monitor.states` keep everything, about 1.5 GB an hour in a crowd at
-  2.4 GHz. That suits a recorded session, but it must be fixed before a day of live use.
+- **Memory.** `Monitor` keeps everything unless it is given `keep`, as the live program does.
 - **Not built:** the once-a-second check of the rest of the band, and the alert for
   protected links (F26).
 
@@ -566,6 +591,6 @@ cybersecurity tasks."* The work then completed on 4.8 with all tests passing.
 - **Viewer artifacts from the first session:** "RF link monitor: plan and
   specification", "RF link monitor: getting started guide", and the live
   simulation. Reconcile this handover with the plan/spec doc.
-- **Run the sims:** `python3 -m owrx.linkmonitor.scenarios SITE/recordings [session ...]` then
-  `python3 -m owrx.linkmonitor.publish SITE`; team list:
-  `python3 -m owrx.linkmonitor.teams LIST.csv`; tests: `python3 -m unittest discover test`.
+- **Run things** from `link-monitor/`: the sims with `python3 -m linkmonitor.scenarios SITE/recordings [session ...]` then
+  `python3 -m linkmonitor.publish SITE`; the team list with `python3 -m linkmonitor.teams LIST.csv`; the tests with
+  `python3 -m unittest discover -s tests -t .`.

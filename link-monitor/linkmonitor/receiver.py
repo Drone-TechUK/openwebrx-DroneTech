@@ -78,7 +78,7 @@ class RtlTcp:
 # what rtl_tcp says, and what that means
 TROUBLES = (
     ("No supported devices found", "No RTL-SDR found. Plug it in"),
-    ("claimed by second instance", "Another program is using the RTL-SDR"),
+    ("claimed by second instance", "Another program, or Linux's own TV driver, is using the RTL-SDR. Close it, or plug the receiver in again"),
     ("usb_claim_interface error", "Another program is using the RTL-SDR"),
     ("rtl-sdr.rules", "This computer does not let you open the RTL-SDR. Install the rtl-sdr package, then plug the receiver in again"),
     ("usb_open error -12", "Windows has the wrong driver for the RTL-SDR. Run Zadig and choose WinUSB for it"),
