@@ -96,7 +96,8 @@ If the monitor was stopped in between, the picture has a gap, and names carry on
 stays one link. A link without one gets a new name, as it does whenever it comes back.
 
 Logs are kept in `RF link monitor logs` in your home folder, one file each, and simulated ones in `simulated` inside it. To keep or
-share a log, copy its file. Days are counted in UTC.
+share a log, copy its file. Days are counted in UTC. A Raspberry Pi that starts without internet may have the wrong time, and then so do
+its logs.
 
 - **Space:** about 100 MB an hour for each band, so 2 GB for ten hours of two bands. Below 1 GB free, the finest detail of the
   waterfall is left out. Below 200 MB nothing more is saved. The page says so in both cases. Old logs are never deleted for you.
