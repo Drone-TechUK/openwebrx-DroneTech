@@ -61,6 +61,7 @@ RTL-SDR → rtl_tcp → process for each receiver (live.Listener: Follower → M
 | `simulated.py` | Speaks as `rtl_tcp` does and sends the "busy" session at the pace of real signals. `--simulate` uses it. |
 | `live.py` | `Listener` runs in a process of its own for each receiver. `Follower` turns what the monitor finds into changes. `Store` keeps the last 30 minutes and gives a page all of it, or just what it lacks. |
 | `server.py` | A small web server from the standard library. Only this computer can reach it, unless `--share` is given. |
+| `logs.py` | `LogBook` writes what the `Store` learns to one SQLite file for each log. `Review` joins logs into one. |
 | `__main__.py` | The `linkmonitor` command. |
 
 - **One clock.** Every band counts seconds from the moment the program started. When nothing is received, `Monitor.skip`
@@ -74,7 +75,7 @@ RTL-SDR → rtl_tcp → process for each receiver (live.Listener: Follower → M
 - **Tested** with simulated receivers only. `.github/workflows/link-monitor.yml` runs all the tests on real Windows, Ubuntu and
   ARM machines after each push, and `test_program.py` starts and stops the whole program there. The real `rtl_tcp` was
   started without a receiver. 40 minutes of a busy band used 25 MB and 8% of a core, and stayed there.
-- **Not done:** HackRF input, so 2.4 GHz is not live; keeping a whole day on disk; double-click installers; the page in a
+- **Not done:** HackRF input, so 2.4 GHz is not live; double-click installers; deleting old logs by itself; the page in a
   browser on Windows; **and any real receiver.**
 - **Speed** (`tests/speed.py`) on GitHub's machines, 2026-12-29, in seconds of one core for each second of signal, without
   the page. A Pi 5 is likely slower than their ARM machine:
@@ -84,6 +85,27 @@ RTL-SDR → rtl_tcp → process for each receiver (live.Listener: Follower → M
   | 433 MHz, 4 SiK radios | 0.08 | 0.11 | 0.08 |
   | 868 MHz, SiK, ExpressLRS and 2 mLRS | 0.23 | 0.32 | 0.18 |
   | 2.4 GHz, 7 radios and Wi-Fi | 0.47 | 0.74 | 0.52 |
+
+### Logs (2026-12-29)
+
+Asked for: save a whole day, a button that closes the log and begins the next, the same by itself every 60 minutes
+(changeable), and joining logs so that a day reads as one. How to use them is in the README.
+
+- **The rule:** joined logs must be the same as one long log. `test_logs.py` cuts one minute of signals at 28 moments in all
+  and compares every link, event, packet, mark and waterfall tile.
+- **Everything belongs to the log in which it began:** packets and events by their time, waterfall rows by their first moment.
+- **A log may still change for 200 s after it ended** (`LogBook.LATE`), because packets are given to links late. Until then it
+  is written alongside the new one (`LogBook.ending`).
+- **Times in a log** count from the start of the program that wrote it. `Review` moves them to the start of the first log.
+- **After a restart** numbering carries on (`LogBook.carry`, for the same UTC day). Links of different runs are joined only if
+  a registered ID proves it, and never two of the same run.
+- **Links have `spells`,** when they were on the air. The bars above each waterfall and the Link List of a review use them, so
+  packets need only be fetched for up to 10 minutes in view.
+- **A fourth zoom level, `long`,** of 8 s a row, is for a whole day.
+- **The page** opens a review with `?day=2026-12-29` or `?logs=NAME,NAME`, in a tab of its own, so that alerts go on. Links
+  now use eight colours over and over, as a day has more than eight links.
+- **Measured:** about 90 MB an hour for each band. A made-up day of 10 hours and 440 links opened in 1.5 s, and moved
+  smoothly at every zoom. That day left out the two finest zoom levels, and no real 10-hour run has been made.
 
 ### The detector
 
@@ -106,7 +128,7 @@ raw 8-bit I/Q  →  Spectrum (FFT + noise floor)  →  PacketFinder (bursts → 
 | `monitor.py` | `Monitor` ties Spectrum + PacketFinder + LinkTracker together. |
 | `history.py` | The waterfall at three zoom levels: `Waterfall` makes the rows, and `History` writes them as greyscale PNG tiles. |
 | `scenarios.py`, `recording.py`, `publish.py` | Build the simulated viewer sessions and write recordings the page can open. |
-| `tests/` | 150 tests, all passing. `live_page.js` tries the live page in a browser. `accuracy.py` (raw samples), `field24.py` (many random 2.4 GHz fields, quickly), `crowd868.py` and `shared_ids.py` are measurement harnesses. |
+| `tests/` | 166 tests, all passing. `live_page.js` and `log_page.js` try the live page and the logs in a browser. `accuracy.py` (raw samples), `field24.py` (many random 2.4 GHz fields, quickly), `crowd868.py` and `shared_ids.py` are measurement harnesses. |
 
 ### Frontend (`link-monitor/linkmonitor/page/`)
 
@@ -163,7 +185,7 @@ The branch has **everything built so far**:
 - **2.4 GHz ExpressLRS** is detected, counted and named live by `Elrs24Link`, with
   several links on the air at once. See "The 2.4 GHz detector" below.
 - **Team list from a file** (`teams.py`), used by the simulation. See "Naming teams" below.
-- The whole frontend and 150 passing tests.
+- The whole frontend and 166 passing tests.
 
 **No real receiver has been tried.** The monitor can read one, but so far it has only been fed simulated samples.
 

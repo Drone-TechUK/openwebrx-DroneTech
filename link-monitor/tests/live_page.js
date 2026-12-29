@@ -7,7 +7,7 @@ const wait=ms=>new Promise(r=>setTimeout(r,ms));let fails=0;const ok=(c,m,x='')=
 const run=(...a)=>spawn('python3',['-m',...a],{cwd:process.cwd(),stdio:['ignore','pipe','pipe']});const log=(p,n)=>{for(const s of [p.stdout,p.stderr])s.on('data',d=>{const t=String(d).trim();if(/Error|Traceback/.test(t))console.log('   ['+n+'] '+t.slice(0,600))})};
 (async()=>{
  let sim=run('linkmonitor.simulated','8542');log(sim,'sim');await wait(1500);
- let mon=run('linkmonitor','--listen','433=127.0.0.1:8542','--no-browser','--port',String(P));log(mon,'mon');await wait(2500);
+ let mon=run('linkmonitor','--listen','433=127.0.0.1:8542','--no-browser','--no-logs','--port',String(P));log(mon,'mon');await wait(2500);
  const b=await chromium.launch(),errs=[];const page=async o=>{const c=await b.newContext({viewport:{width:1440,height:900},...o}),p=await c.newPage();p.on('pageerror',e=>errs.push(e.message));await p.goto(`http://localhost:${P}/`);
   p.see=()=>p.evaluate(()=>({count:+document.querySelector('#count').textContent,source:document.querySelector('#source').hidden?'':document.querySelector('#source').textContent,links:[...document.querySelectorAll('.link')].map(x=>x.querySelector('b').textContent+': '+x.querySelector('.state').textContent),bands:Object.fromEntries([...document.querySelectorAll('.band')].map(x=>[x.querySelector('.name').textContent.slice(0,3),{folded:x.classList.contains('folded'),air:x.querySelector('.onair').textContent,move:!x.querySelector('.move').hidden,empty:x.querySelector('.empty').hidden?'':x.querySelector('.empty').textContent}])),events:[...document.querySelectorAll('#events li b')].map(x=>x.textContent),toasts:[...document.querySelectorAll('.toast b')].map(x=>x.textContent)}));return p};
  const p=await page();await wait(5000);let v=await p.see();
@@ -24,7 +24,7 @@ const run=(...a)=>spawn('python3',['-m',...a],{cwd:process.cwd(),stdio:['ignore'
  sim=run('linkmonitor.simulated','8542');log(sim,'sim');await wait(9000);v=await p.see();ok(v.count>=2&&!v.bands['433'].empty,'receiver back: it carries on by itself',v.bands['433'].air);
  // stop the monitor
  mon.kill('SIGINT');const gone=await new Promise(r=>{mon.on('exit',(c,s)=>r(c));setTimeout(()=>r('did not stop'),9000)});ok(gone===0,'Ctrl+C stops it',gone);await wait(1500);v=await p.see();ok(v.source==='The monitor is not running','the page says that the monitor is not running',v.source);
- mon=run('linkmonitor','--listen','433=127.0.0.1:8542','--no-browser','--port',String(P));log(mon,'mon');await wait(8000);v=await p.see();ok(v.source===''&&v.count>=2,'started again: the page follows by itself',v.count+' links');
+ mon=run('linkmonitor','--listen','433=127.0.0.1:8542','--no-browser','--no-logs','--port',String(P));log(mon,'mon');await wait(8000);v=await p.see();ok(v.source===''&&v.count>=2,'started again: the page follows by itself',v.count+' links');
  // a second look, and a phone
  const q=await page({viewport:{width:390,height:844},isMobile:true,hasTouch:true});await wait(3000);const w=await q.see();ok(w.count===(await p.see()).count,'a second page shows the same',w.count);ok(await q.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'a phone needs no sideways scrolling');await q.screenshot({path:out+'/phone.png'});
  // nobody else may move it

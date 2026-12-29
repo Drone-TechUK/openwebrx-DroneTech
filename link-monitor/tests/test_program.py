@@ -2,13 +2,17 @@
 
 import json
 import os
+import shutil
 import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.request
 from unittest import TestCase
+
+from linkmonitor.logs import listing
 
 WINDOWS = sys.platform == "win32"
 
@@ -19,8 +23,10 @@ class ProgramTest(TestCase):
             s.bind(("127.0.0.1", 0))
             self.port = s.getsockname()[1]
         folder = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        self.logs = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.logs, True)
         program = subprocess.Popen(
-            [sys.executable, "-m", "linkmonitor", "--no-browser", "--port", str(self.port), *options], cwd=folder,
+            [sys.executable, "-m", "linkmonitor", "--no-browser", "--port", str(self.port), "--logs", self.logs, *options], cwd=folder,
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
             creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if WINDOWS else 0)
         self.addCleanup(program.stdout.close)
@@ -59,6 +65,10 @@ class ProgramTest(TestCase):
         self.assertIn("simulated signals", self.stop(program))
         with self.assertRaises(OSError):
             self.ask()
+        # what it heard is on disk, whole and closed
+        log, = listing(os.path.join(self.logs, "simulated"))
+        self.assertTrue(log["closed"])
+        self.assertGreaterEqual(log["links"], 3)
 
     def test_it_waits_for_a_receiver_that_is_not_there(self):
         with socket.socket() as s:

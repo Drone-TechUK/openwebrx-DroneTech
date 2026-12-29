@@ -12,9 +12,13 @@ import webbrowser
 
 from linkmonitor import simulated
 from linkmonitor.live import CENTRES, Station, Store
+from linkmonitor.logs import LogBook, Reviews
 from linkmonitor.receiver import Program, Remote, find_program
 from linkmonitor.server import Server
 from linkmonitor.teams import ListError, load
+
+# where logs are kept. Simulated ones go into a folder of their own inside it
+LOGS = os.path.join(os.path.expanduser("~"), "RF link monitor logs")
 
 EXAMPLE = os.path.join(os.path.dirname(__file__), "example-teams.csv")
 
@@ -47,9 +51,18 @@ def options(argv=None):
     p.add_argument("--rtl-tcp", metavar="PATH", help="where the rtl_tcp program is, if it is not found by itself")
     p.add_argument("--port", type=int, default=8433, help="the port of the page. Usually 8433")
     p.add_argument("--share", action="store_true", help="let other devices on this network see the page. Anyone on the network can then see it")
-    p.add_argument("--keep", type=float, default=30, metavar="MINUTES", help="how much of the waterfall to keep. Usually 30 minutes")
+    p.add_argument("--keep", type=float, default=30, metavar="MINUTES", help="how far back the live page goes. Usually 30 minutes")
+    p.add_argument("--logs", metavar="FOLDER", default=LOGS, help="where to keep the logs. Usually %(default)s")
+    p.add_argument("--new-log", type=float, metavar="MINUTES", help="begin a new log this often, or never if 0. Usually what was last set on the page, "
+                                                                    "which is 60 to begin with")
+    p.add_argument("--no-logs", action="store_true", help="save nothing")
     p.add_argument("--no-browser", action="store_true", help="do not open the page")
-    return p.parse_args(argv)
+    o = p.parse_args(argv)
+    if o.keep < 5:
+        p.error("--keep must be at least 5 minutes")
+    if o.new_log is not None and not (o.new_log == 0 or 1 <= o.new_log <= 1440):
+        p.error("--new-log must be 0, or 1 to 1440 minutes")
+    return o
 
 
 def address():
@@ -102,8 +115,15 @@ def main(argv=None):
         store.receivers = [s.band for s in stations]
         return True
 
+    folder = os.path.join(o.logs, "simulated") if o.simulate else o.logs
+    book = reviews = None
+    if not o.no_logs:
+        try:
+            book, reviews = LogBook(store, folder, o.new_log), Reviews(folder)
+        except OSError as e:
+            sys.exit("The logs cannot be kept in %s.\n%s\nChoose another folder with --logs FOLDER, or save nothing with --no-logs." % (folder, e))
     try:
-        server = Server(("0.0.0.0" if o.share else "127.0.0.1", o.port), store, move)
+        server = Server(("0.0.0.0" if o.share else "127.0.0.1", o.port), store, move, book, reviews)
     except OSError:
         sys.exit("Port %d is taken. Is the monitor running already? If not, choose another: --port %d" % (o.port, o.port + 1))
     done = threading.Event()
@@ -111,29 +131,36 @@ def main(argv=None):
         if hasattr(signal, name):
             signal.signal(getattr(signal, name), lambda *_: done.set())
     try:
+        carry = book.carry() if book else {}
+        if book:
+            book.start()
         for band, source in listening:
-            stations.append(Station(store, source, band, teams, None if o.auto_gain else o.gain, o.ppm))
+            stations.append(Station(store, source, band, teams, None if o.auto_gain else o.gain, o.ppm, carry))
         store.receivers = [s.band for s in stations]
         threading.Thread(target=server.serve_forever, daemon=True).start()
-        welcome(o)
+        welcome(o, book)
         while not done.wait(0.5):       # in steps, since Windows does not interrupt a longer wait
             pass
         server.shutdown()
     finally:
         for station in stations:
             station.stop()
+        if book:
+            book.stop()
+            reviews.close()
         for pipe, process in helpers:
             pipe.close()
             process.join(3)
 
 
-def welcome(o):
+def welcome(o, book):
     page = "http://localhost:%d/" % o.port
     print("RF link monitor%s: %s" % (" (simulated signals)" if o.simulate else "", page))
     if o.share:
         print("From other devices on this network: http://%s:%d/" % (address(), o.port))
     if not o.simulate and not o.teams:
         print("No team list was given, so no link will show a team's name. Add one with --teams FILE.")
+    print("Logs are kept in %s" % book.folder if book else "Nothing is being saved.")
     print("Press Ctrl+C to stop.", flush=True)
     if not o.no_browser:
         webbrowser.open(page)

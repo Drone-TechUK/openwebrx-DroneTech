@@ -12,16 +12,28 @@
   <p class="count"><b id="count">0</b> <span id="countText">links on the air</span></p>
   <p class="clock"><b id="clock">--:--:--</b> <span>UTC</span></p>
   <p id="source" role="status" hidden></p>
+  <a id="toLive" class="button" href="./" hidden>Live page</a>
   <div class="tools">
     <button id="play" type="button" class="solid">Pause</button>
     <select id="speed" aria-label="Speed"><option value="1">1×</option><option value="4">4×</option><option value="12">12×</option></select>
     <button id="colour" type="button" aria-pressed="true">Colour by link</button>
     <button id="mark" type="button">Add mark</button>
+    <button id="newLog" type="button" hidden>New log</button>
   </div>
   <div class="switches">
-    <div class="menu">
+    <div class="menu" id="logsMenu" hidden>
+      <button id="logs" type="button" aria-expanded="false" aria-controls="logsBox">Logs<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 4l4 4 4-4"/></svg></button>
+      <div id="logsBox" class="box" hidden>
+        <p id="thisLog"></p>
+        <div id="auto"><label><input id="autoLog" type="checkbox">Start a new log every</label><label><input id="every" type="number" min="1" max="1440" step="1" aria-label="Minutes in each log"> minutes</label></div>
+        <div id="days"></div>
+        <button id="openLogs" type="button" class="solid" disabled>Open selected logs</button>
+        <p id="folder"></p>
+      </div>
+    </div>
+    <div class="menu" id="simulationMenu">
       <button id="simulation" type="button" aria-expanded="false" aria-controls="simulationBox">Simulation<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 4l4 4 4-4"/></svg></button>
-      <div id="simulationBox" hidden>
+      <div id="simulationBox" class="box" hidden>
         <label for="session">Simulation session</label>
         <select id="session"></select>
         <p id="about"></p>
@@ -85,13 +97,14 @@
       </div>
       <button class="fold" type="button" aria-expanded="true"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 8l4-4 4 4"/></svg></button>
     </div>
+    <canvas class="lanes" aria-hidden="true" hidden></canvas>
     <div class="plot">
       <canvas class="fall" tabindex="0"></canvas>
       <canvas class="spectrum"></canvas>
       <p class="empty" hidden><span></span></p>
       <div class="tip" hidden></div>
     </div>
-    <div class="axis"><canvas class="times" aria-hidden="true"></canvas><p class="key"><i class="now"></i>now <i class="mean"></i>avg <i class="peak"></i>peak</p></div>
+    <div class="axis"><canvas class="times" aria-hidden="true"></canvas><p class="key"><span class="latest"><i class="now"></i>now </span><i class="mean"></i>avg <i class="peak"></i>peak</p></div>
     <canvas class="overview"></canvas>
   </section>
 </template>

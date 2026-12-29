@@ -71,7 +71,9 @@ It listens to 433 MHz. **Listen here** on the page moves the receiver to 868 MHz
 | Use a receiver on another computer, where `rtl_tcp` runs | `--listen 433=192.168.1.20:1234` |
 | Watch from a phone or another computer | `--share`. Anyone on that network can then see the page |
 | Stop the page saying "Overloaded" | `--gain 15`, or lower. It is 28 dB otherwise |
-| Keep more than 30 minutes | `--keep 60` |
+| See more than 30 minutes back on the live page | `--keep 60` |
+| Keep the logs somewhere else | `--logs FOLDER` |
+| Save nothing | `--no-logs` |
 
 To check a team list without starting anything:
 
@@ -79,11 +81,30 @@ To check a team list without starting anything:
 uv run python -m linkmonitor.teams teams.csv
 ```
 
+## Logs
+
+Everything is saved as it is heard: the waterfall, each packet's time and place, the links and the timeline. A power cut costs
+the last 10 seconds, and up to a minute of the waterfall.
+
+- **New log** on the page closes the log and begins the next one. Links that are on the air carry on, with the same names.
+- This also happens by itself every 60 minutes. Change that, or turn it off, under **Logs**. It is remembered.
+- **Logs** lists what is saved. **Open whole day** joins all logs of a day into one. Or tick some, and open those as one. Nothing
+  is lost between two logs, so you cannot see where one ends, apart from a small tick below the waterfall.
+- They open in a tab of their own, so that the live page keeps watch.
+
+If the monitor was stopped in between, the picture has a gap, and names carry on where they left off. A link with a registered ID
+stays one link. A link without one gets a new name, as it does whenever it comes back.
+
+Logs are kept in `RF link monitor logs` in your home folder, one file each, and simulated ones in `simulated` inside it. To keep or
+share a log, copy its file. Days are counted in UTC.
+
+- **Space:** about 100 MB an hour for each band, so 2 GB for ten hours of two bands. Below 1 GB free, the finest detail of the
+  waterfall is left out. Below 200 MB nothing more is saved. The page says so in both cases. Old logs are never deleted for you.
+- **Privacy:** logs hold the team names and radio IDs of the links that were recognised. Delete them when you delete the team list.
+
 ## What it does not do yet
 
 - **2.4 GHz live.** That needs a HackRF, which is not supported yet. The detector for it is ready, and runs on the simulated sessions.
-- **Keep a whole day.** The waterfall and packets go back 30 minutes. The Link List and Timeline cover the whole run, but are gone
-  when it stops: save them from the page first.
 
 ## For developers
 

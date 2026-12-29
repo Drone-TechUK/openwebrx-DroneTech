@@ -16,7 +16,7 @@ import numpy as np
 
 from linkmonitor import simulated
 from linkmonitor.history import LEVELS
-from linkmonitor.live import TILE, Follower, LiveWaterfall, Store, Tiles
+from linkmonitor.live import Follower, LiveWaterfall, Store, Tiles
 from linkmonitor.monitor import Monitor
 from linkmonitor.receiver import Program, ReceiverError, RtlTcp, find_program
 from linkmonitor.recording import describe, event, packet, state
@@ -126,14 +126,14 @@ class KeepingTest(TestCase):
         self.assertEqual([p[-1] for p in band.packets if p[0] == 99], [5])
 
     def test_a_tile_can_be_read_while_it_grows(self):
-        tiles = Tiles()
+        tiles = Tiles(2048)
         rows = np.arange(5000, dtype=np.uint32).repeat(256).astype(np.uint8).tobytes()
         for a in range(0, 5000, 300):
             tiles.add(a, rows[a * 256:(a + 300) * 256])
         self.assertEqual(b"".join(tiles.read(i) for i in range(3)), rows)
-        self.assertEqual(tiles.read(2, 100), rows[(2 * TILE + 100) * 256:])
+        self.assertEqual(tiles.read(2, 100), rows[(2 * 2048 + 100) * 256:])
         self.assertEqual(tiles.read(9), b"")
-        tiles.prune(TILE)
+        tiles.prune(2048)
         self.assertEqual(tiles.read(0), b"")
 
 
