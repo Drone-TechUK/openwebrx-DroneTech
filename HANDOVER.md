@@ -106,6 +106,8 @@ Asked for: save a whole day, a button that closes the log and begins the next, t
   now use eight colours over and over, as a day has more than eight links.
 - **Measured:** about 90 MB an hour for each band. A made-up day of 10 hours and 440 links opened in 1.5 s, and moved
   smoothly at every zoom. That day left out the two finest zoom levels, and no real 10-hour run has been made.
+- **33 minutes of the real program,** with a new log every 3 minutes: the main process stayed at 115 MB, and writing never held up
+  listening. Samples were lost only while other heavy programs ran beside it on the same four cores.
 
 ### The detector
 
