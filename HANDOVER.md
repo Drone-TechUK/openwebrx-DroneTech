@@ -67,7 +67,7 @@ raw 8-bit I/Q  →  Spectrum (FFT + noise floor)  →  PacketFinder (bursts → 
 | `monitor.py` | `Monitor` ties Spectrum + PacketFinder + LinkTracker together. |
 | `history.py` | Waterfall as greyscale PNG tiles at three zoom levels. |
 | `scenarios.py`, `recording.py`, `publish.py` | Build the simulated viewer sessions and write recordings the page can open. |
-| `test/linkmonitor/` | 121 tests, all passing. `accuracy.py` (raw samples), `field24.py` (many random 2.4 GHz fields, quickly), `crowd868.py` and `shared_ids.py` are measurement harnesses. |
+| `test/linkmonitor/` | 122 tests, all passing. `accuracy.py` (raw samples), `field24.py` (many random 2.4 GHz fields, quickly), `crowd868.py` and `shared_ids.py` are measurement harnesses. |
 
 ### Frontend (`htdocs/monitor/`)
 
@@ -124,7 +124,7 @@ The branch has **everything built so far**:
 - **2.4 GHz ExpressLRS** is detected, counted and named live by `Elrs24Link`, with
   several links on the air at once. See "The 2.4 GHz detector" below.
 - **Team list from a file** (`teams.py`), used by the simulation. See "Naming teams" below.
-- The whole frontend and 121 passing tests.
+- The whole frontend and 122 passing tests.
 
 **"Live" means the code path, not a receiver.** Nothing connects the monitor to a
 radio yet: it has only been fed simulated samples.
@@ -196,7 +196,7 @@ on made-up signals (fixed, hopping, never stopping), not on models of the radios
   - Two radios that jam each other are heard as one long packet: it starts with one and ends with the other
     (`MlrsLink.starts`), and both links count it (`share`).
   - `crowd868.py` measures it. On 72 fields that nobody had looked at, 72 were right in every way against 65 before,
-    and 108 of 108 mLRS radios were listed against 99. On the 72 before those, 70 against 61. The rest had an unknown row too many.
+    and 108 of 108 mLRS radios were listed against 99. Another 72 at the end: 71 right, and all 108 listed.
   - **Still a limit:** two ExpressLRS links of one speed at 868 MHz whose packets start within 0.4 ms count as one, because
     `ElrsLink` does not look at the channel. A weak mLRS radio with one channel in view can take more than 8 seconds.
 - **`_form` loops until nothing is found,** so anything found must leave the pool or be explained afterwards. A mistake

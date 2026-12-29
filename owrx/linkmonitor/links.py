@@ -665,10 +665,10 @@ class ElrsLink(RepeatingLink):
         x = (packet.start - self.origin) / self.interval
         return (x - round(x)) * self.interval
 
-    def sends(self, start):
+    def sends(self, start, within=2 * TOLERANCE):
         """True if this link sends a packet at that moment, on whatever channel."""
         x = (start - self.origin) / self.interval
-        return abs(x - round(x)) * self.interval <= 2 * self.TOLERANCE
+        return abs(x - round(x)) * self.interval <= within
 
     def due(self, packet):
         return abs(self.late(packet)) <= self.TOLERANCE
@@ -1735,9 +1735,11 @@ class LinkTracker:
             return found
         right = [p for p in (clean if kind is ElrsLink else pool) if kind.WIDTH == (0, 0) or kind.WIDTH[0] <= p.width <= kind.WIDTH[1]]
         if kind is ElrsLink:
-            # two packets in a row can look like one of a slower link
+            # two packets in a row can look like one of a slower link, whether both are one link's or not
             fast = [x for x in self.links if x.active and isinstance(x, ElrsLink)]
-            right = [p for p in right if not any(x.several(p) for x in fast)]
+            right = [p for p in right if not any(x.several(p) for x in fast) and not (
+                any(p.length > x.length + 0.0012 and x.sends(p.start, 0.00025) for x in fast)
+                and any(p.length > x.length + 0.0012 and x.sends(p.end - x.length, 0.00025) for x in fast))]
         if kind is XbeeLink:
             # two links that send at once on neighbouring channels look like one packet as wide as this
             timed = [x for x in self.links if x.active and isinstance(x, (Elrs24Link, MlrsLink))]

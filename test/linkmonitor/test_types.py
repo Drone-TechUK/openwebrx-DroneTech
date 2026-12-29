@@ -185,6 +185,15 @@ class CrowdedMlrsTest(TestCase):
         self.assertFalse(link.near(packet(0.01877, 0.003)))
 
 
+    def test_two_fast_expresslrs_links_make_no_slower_one(self):
+        # a packet of each, one straight after the other, is about as long as one of a link at 100 a second
+        tracker = LinkTracker(*HIGH)
+        both = [Packet(k * 0.03, k * 0.03 + 0.0088, 863.275e6 + (5 + k % 3) * 525e3, 500e3, 25.0, True) for k in range(40)]
+        self.assertIsNotNone(tracker._look(HeardElrs, both, both, 1.2))
+        tracker.links += [HeardElrs(1, 0.0, 200, 0.00438, 0.0, 0.0), HeardElrs(2, 0.0, 200, 0.00438, 0.0088 - 0.00438, 0.0)]
+        self.assertIsNone(tracker._look(HeardElrs, both, both, 1.2))
+
+
 class FixedChannelTest(TestCase):
     def test_lora_modules_are_known_by_their_sweep(self):
         for bandwidth, factor in ((125e3, 9), (125e3, 11), (250e3, 10), (500e3, 9), (500e3, 11)):
