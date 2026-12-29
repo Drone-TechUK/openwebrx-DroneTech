@@ -67,7 +67,7 @@ raw 8-bit I/Q  →  Spectrum (FFT + noise floor)  →  PacketFinder (bursts → 
 | `monitor.py` | `Monitor` ties Spectrum + PacketFinder + LinkTracker together. |
 | `history.py` | Waterfall as greyscale PNG tiles at three zoom levels. |
 | `scenarios.py`, `recording.py`, `publish.py` | Build the simulated viewer sessions and write recordings the page can open. |
-| `test/linkmonitor/` | 122 tests, all passing. `accuracy.py` (raw samples), `field24.py` (many random 2.4 GHz fields, quickly), `crowd868.py` and `shared_ids.py` are measurement harnesses. |
+| `test/linkmonitor/` | 128 tests, all passing. `accuracy.py` (raw samples), `field24.py` (many random 2.4 GHz fields, quickly), `crowd868.py` and `shared_ids.py` are measurement harnesses. |
 
 ### Frontend (`htdocs/monitor/`)
 
@@ -124,7 +124,7 @@ The branch has **everything built so far**:
 - **2.4 GHz ExpressLRS** is detected, counted and named live by `Elrs24Link`, with
   several links on the air at once. See "The 2.4 GHz detector" below.
 - **Team list from a file** (`teams.py`), used by the simulation. See "Naming teams" below.
-- The whole frontend and 122 passing tests.
+- The whole frontend and 128 passing tests.
 
 **"Live" means the code path, not a receiver.** Nothing connects the monitor to a
 radio yet: it has only been fed simulated samples.
@@ -267,10 +267,18 @@ It stays on one 20 MHz slice, as agreed, and the earlier sweeping model
   apart. Several in step at once can leave an extra unnamed row. The 50 Hz mode can
   take up to 4 s to be reported when Wi-Fi is heavy. Wi-Fi is ignored, not listed. Other
   hopping links show as `2.4-UNK`.
-- **Speed is the open risk.** The detector takes 0.7 to 1.0 s of one core for each second of
-  signal on the cloud machine, which leaves nothing spare, and a Pi 5 core is likely
-  slower. It must be made faster, or use several cores, before it runs live. Nothing has been
-  measured on a Pi.
+- **Speed.** Since 2026-12-29 it takes 0.4 s of one core for each second of signal in a modest field, and 0.5 s with
+  seven links and Wi-Fi, waterfall images included, on the cloud machine. Before, it took 0.9 s and 1.3 s, so
+  it could not have kept up in a crowd. **Nothing has been measured on a Pi,** where a core is likely slower. If that is not enough, the
+  next step is to work out the spectrum in a thread of its own: it is half of what is left, and numpy
+  lets other threads run meanwhile.
+  - The gains came from working in pieces that fit the processor's cache (`Spectrum.PIECE`), a quicker way to the
+    25th percentile (`_quarter`), and doing the arithmetic on runs a block at a time (`PacketFinder._runs`). Only the joining
+    of runs into packets (`_add`) is still done one by one.
+  - It finds what it found before: all 177,470 packets of the simulated sessions are the same. Do the same check after any
+    change for speed. Two shortcuts that looked harmless were not, and `test_packets.py` now covers them.
+- **Memory grows without end.** `Monitor.packets` and `Monitor.states` keep everything, about 1.5 GB an hour in a crowd at
+  2.4 GHz. That suits a recorded session, but it must be fixed before a day of live use.
 - **Not built:** the once-a-second check of the rest of the band, and the alert for
   protected links (F26).
 
